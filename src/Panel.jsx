@@ -54,6 +54,13 @@ const COLOR_PALETTES = [
 ];
 
 const temaDe = (d) => Object.fromEntries(TEMA_KEYS.map(k => [k, (d && d[k]) || '']));
+// Precio que le toca al cliente por cada producto (misma regla que la web: lista, oferta, revendedor, promo activa).
+// Se usa al AGREGAR productos en editar pedido, presupuesto y venta de mostrador. Si falla, devuelve {} y queda el precio base.
+const preciosParaCliente = async (ids, usuarioId) => {
+  const lista = [...new Set((ids || []).filter(Boolean))];
+  if (!lista.length) return {};
+  try { return (await api.preciosCliente(lista, usuarioId || null)) || {}; } catch { return {}; }
+};
 
 const ICON_LIST = Object.keys(ICON_MAP);
 
@@ -2113,14 +2120,18 @@ function AdminVentaManual() {
     }, 300);
   };
 
-  const agregar = (p) => {
+  const agregar = async (p) => {
     const stockMax = (p.permitir_sin_stock || p.es_digital || p.es_preventa) ? Infinity : Number(p.stock || 0);
     const actual = items.find(i => i.id === p.id);
     const yaLleva = actual ? actual.qty : 0;
     if (yaLleva + 1 > stockMax) { toast(`Sin stock suficiente de "${p.nombre || p.modelo}" (disponible: ${stockMax})`, 'error'); return; }
-    if (actual) { setItems(items.map(i => i.id === p.id ? { ...i, qty: i.qty + 1 } : i)); }
-    else setItems([...items, { ...p, qty: 1, precio_unitario: p.precio_base }]);
     setBusq(''); setResultados([]);
+    const sumarUno = (prev) => prev.map(i => i.id === p.id ? { ...i, qty: i.qty + 1 } : i);
+    if (actual) { setItems(sumarUno); return; }
+    // Precio con el descuento que le toca (promo programada, oferta y, si ya elegiste cliente, su lista/revendedor)
+    const pr = (await preciosParaCliente([p.id], cliente?.id))[p.id];
+    const precio = pr ? pr.precio : (Number(p.precio_base) || 0);
+    setItems(prev => prev.some(i => i.id === p.id) ? sumarUno(prev) : [...prev, { ...p, qty: 1, precio_unitario: precio }]);
   };
   const setQty = (id, qty) => setItems(items.map(i => {
     if (i.id !== id) return i;
@@ -2129,8 +2140,16 @@ function AdminVentaManual() {
     if (q > stockMax) { toast(`Solo hay ${stockMax} en stock de "${i.nombre || i.modelo}"`, 'error'); q = stockMax; }
     return { ...i, qty: q };
   }));
-  const setPrecio = (id, precio) => setItems(items.map(i => i.id === id ? { ...i, precio_unitario: precio } : i));
+  const setPrecio = (id, precio) => setItems(items.map(i => i.id === id ? { ...i, precio_unitario: precio, _precioManual: true } : i));
   const quitar = (id) => setItems(items.filter(i => i.id !== id));
+  // Al elegir o quitar el cliente se recalculan los precios con su lista/descuento (menos los que cambiaste a mano)
+  useEffect(() => {
+    const ids = items.filter(i => !i._precioManual).map(i => i.id);
+    if (!ids.length) return;
+    let vigente = true;
+    preciosParaCliente(ids, cliente?.id).then(pr => { if (vigente) setItems(prev => prev.map(i => !i._precioManual && pr[i.id] ? { ...i, precio_unitario: pr[i.id].precio } : i)); });
+    return () => { vigente = false; };
+  }, [cliente?.id]);
 
   const total = items.reduce((s, i) => s + (Number(i.precio_unitario) || 0) * i.qty, 0);
 
@@ -4483,12 +4502,25 @@ function PresupuestoModal({ onClose }) {
   }, [addSearch]);
 
   const total = items.reduce((s, i) => s + (Number(i.precio_unitario) || 0) * i.qty, 0);
-  const addItem = (p) => {
-    setItems(prev => { const ex = prev.find(i => i.producto_id === p.id); if (ex) return prev.map(i => i.producto_id === p.id ? { ...i, qty: i.qty + 1 } : i); return [...prev, { producto_id: p.id, categoria: p.categoria, modelo: p.modelo, nombre_producto: p.nombre || p.modelo, imagen: p.imagen || '', qty: 1, precio_unitario: p.precio_base, precio_base: p.precio_base }]; });
+  const addItem = async (p) => {
     setAddSearch(''); setResults([]);
+    const sumarUno = (prev) => prev.map(i => i.producto_id === p.id ? { ...i, qty: i.qty + 1 } : i);
+    if (items.some(i => i.producto_id === p.id)) { setItems(sumarUno); return; }
+    // Precio con el descuento que le toca (promo programada, oferta y, si ya elegiste cliente, su lista/revendedor)
+    const pr = (await preciosParaCliente([p.id], cliente?.id))[p.id];
+    const precio = pr ? pr.precio : (Number(p.precio_base) || 0);
+    setItems(prev => prev.some(i => i.producto_id === p.id) ? sumarUno(prev) : [...prev, { producto_id: p.id, categoria: p.categoria, modelo: p.modelo, nombre_producto: p.nombre || p.modelo, imagen: p.imagen || '', qty: 1, precio_unitario: precio, precio_base: p.precio_base }]);
   };
   const setQty = (id, qty) => setItems(items.map(i => i.producto_id === id ? { ...i, qty: Math.max(1, qty) } : i));
-  const setPrecio = (id, precio) => setItems(items.map(i => i.producto_id === id ? { ...i, precio_unitario: Number(precio) || 0 } : i));
+  const setPrecio = (id, precio) => setItems(items.map(i => i.producto_id === id ? { ...i, precio_unitario: Number(precio) || 0, _precioManual: true } : i));
+  // Al elegir o quitar el cliente se recalculan los precios con su lista/descuento (menos los que cambiaste a mano)
+  useEffect(() => {
+    const ids = items.filter(i => !i._precioManual).map(i => i.producto_id);
+    if (!ids.length) return;
+    let vigente = true;
+    preciosParaCliente(ids, cliente?.id).then(pr => { if (vigente) setItems(prev => prev.map(i => !i._precioManual && pr[i.producto_id] ? { ...i, precio_unitario: pr[i.producto_id].precio } : i)); });
+    return () => { vigente = false; };
+  }, [cliente?.id]);
 
   const guardar = async () => {
     if (!items.length) { toast('Agregá al menos un producto', 'error'); return; }
@@ -5093,14 +5125,15 @@ function OrderDetailModal({ order: initOrder, onClose }) {
     setSaving(false);
   };
 
-  const addItem = (p) => {
-    const precio = p.precio_base;
-    setItems(prev => {
-      const ex = prev.find(i => (i.producto_id || i.id) === p.id);
-      if (ex) return prev.map(i => (i.producto_id || i.id) === p.id ? { ...i, qty: i.qty + 1 } : i);
-      return [...prev, { producto_id: p.id, id: p.id, categoria: p.categoria, modelo: p.modelo, nombre_producto: p.nombre || p.modelo, imagen: p.imagen || '', qty: 1, precio_unitario: precio, precio_base: p.precio_base }];
-    });
+  const addItem = async (p) => {
     setSearchResults([]); setAddSearch('');
+    const yaEsta = (prev) => prev.find(i => (i.producto_id || i.id) === p.id);
+    const sumarUno = (prev) => prev.map(i => (i.producto_id || i.id) === p.id ? { ...i, qty: i.qty + 1 } : i);
+    if (yaEsta(items)) { setItems(sumarUno); return; }
+    // Precio con el descuento que le toca al cliente del pedido (promo programada, oferta, lista, revendedor)
+    const pr = (await preciosParaCliente([p.id], o.usuario_id))[p.id];
+    const precio = pr ? pr.precio : (Number(p.precio_base) || 0);
+    setItems(prev => yaEsta(prev) ? sumarUno(prev) : [...prev, { producto_id: p.id, id: p.id, categoria: p.categoria, modelo: p.modelo, nombre_producto: p.nombre || p.modelo, imagen: p.imagen || '', qty: 1, precio_unitario: precio, precio_base: p.precio_base }]);
   };
 
   const [notif, setNotif] = useState(null); // {mensaje, telefono} → cartelito para avisar al cliente

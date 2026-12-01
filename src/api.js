@@ -181,6 +181,8 @@ export async function bulkProductos(productos, opts = {}) { return f('/api/produ
 export async function deleteCategoria(categoria, mover_a) { return f(`/api/categorias/${encodeURIComponent(categoria)}${mover_a ? `?mover_a=${encodeURIComponent(mover_a)}` : ''}`, { method: 'DELETE' }); }
 export async function deleteAllProductos() { return f('/api/productos/all', { method: 'DELETE' }); }
 export async function buscarProductosAdmin(q) { return f(`/api/productos/buscar?q=${encodeURIComponent(q)}`); }
+// Precio que le toca a un cliente por cada producto (lista, oferta, revendedor, promo): { [producto_id]: { precio, precio_base, moneda } }
+export async function preciosCliente(producto_ids, usuario_id) { return f('/api/precios-cliente', { method: 'POST', body: JSON.stringify({ producto_ids, usuario_id: usuario_id || null }) }); }
 export async function getProductoPorCodigo(codigo) { return f(`/api/productos/por-codigo/${encodeURIComponent(codigo)}`); }
 export async function generarCodigos(seccion_id) { return f('/api/productos/generar-codigos', { method: 'POST', body: JSON.stringify({ seccion_id }) }); }
 export async function rehostFotosRxz(limit = 15) { return f('/api/productos/rehost-imagenes', { method: 'POST', body: JSON.stringify({ limit }) }); }
