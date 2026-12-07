@@ -2,7 +2,7 @@
 import { useState, useEffect, useRef, useMemo, useContext, Fragment } from 'react';
 import { createPortal } from 'react-dom';
 import * as api from './api';
-import { ChevronDown, Check, Store, Search, Trash2, ClipboardList, FlaskConical, Shield, CreditCard, Clock, Lock, Package, CheckCircle, Mail, MapPin, Globe, Tag, RefreshCw, Eye, Users, Wrench, Monitor, Smartphone, Camera, Bookmark, MessageCircle, AlertTriangle, Archive, BarChart3, DollarSign, FileText, History, Lightbulb, Printer, Receipt, Ticket, User, Wallet, XCircle, EyeOff, Ban, X, ChevronLeft, ChevronRight, ImagePlus, LayoutList, SquareKanban, ArrowLeft, Plus, Link2, Download, Layers, Info, Share2, Copy, ExternalLink, GraduationCap } from 'lucide-react';
+import { ChevronDown, Check, Store, Search, Trash2, ClipboardList, FlaskConical, Shield, CreditCard, Clock, Lock, Package, CheckCircle, Mail, MapPin, Globe, Tag, RefreshCw, Eye, Users, Wrench, Monitor, Smartphone, Camera, Bookmark, MessageCircle, AlertTriangle, Archive, BarChart3, DollarSign, FileText, History, Lightbulb, Printer, Receipt, Ticket, User, Wallet, XCircle, EyeOff, Ban, X, ChevronLeft, ChevronRight, ImagePlus, LayoutList, SquareKanban, ArrowLeft, Plus, Link2, Download, Layers, Info, Share2, Copy, ExternalLink, GraduationCap  } from 'lucide-react';
 import { AvisoSeccion, CARD_STYLES, Ctx, FONT_OPTIONS, ICON_MAP, Ico, ItemProd, RADIUS_STYLES, RedIcon, RenderIcon, SHADOW_STYLES, TEMA_KEYS, THEME_PRESETS, TextBar, applyDesignVars, codificarCarrito, ensureFont, faltaTxt, fmt, fmtARS, fmtPedido, fmtUSD, imagenesPopup, imgOpt, mostrarUsdSec, numOrden, productPath, redIconTipo, slugify, urlSegura, useCotizacionUsd, waIntl, waLink } from './App.jsx';
 
 // Escapa texto para el HTML que se arma a mano (ventanas de impresión): un nombre o nota con código no se ejecuta
@@ -54,6 +54,23 @@ const COLOR_PALETTES = [
 ];
 
 const temaDe = (d) => Object.fromEntries(TEMA_KEYS.map(k => [k, (d && d[k]) || '']));
+// Precio en efectivo y por transferencia desde el costo (regla de la categoría). Igual que en el servidor.
+// 'limpio': el % queda limpio sobre el precio de venta (costo ÷ 0,80); 'sobre_costo': costo × 1,20. Cada precio se redondea.
+const redondearPrecio = (v, paso, modo) => { if (!(paso > 0)) return Math.round(v); const fn = modo === 'arriba' ? Math.ceil : modo === 'cercano' ? Math.round : Math.floor; return fn(v / paso) * paso; };
+const preciosDesdeCosto = (costo, r) => {
+  const c = Number(costo) || 0;
+  if (!(c > 0) || !r) return null;
+  const lim = (v) => Math.min(90, Math.max(0, Number(v) || 0)) / 100;
+  const sumar = (v, pct) => r.calculo === 'sobre_costo' ? v * (1 + pct) : v / (1 - pct);
+  const paso = Math.max(0, parseInt(r.redondeo, 10) || 0), modo = r.redondeo_modo || 'abajo';
+  let eft = redondearPrecio(sumar(c, lim(r.margen_efectivo)), paso, modo);
+  if (eft <= c) eft = redondearPrecio(sumar(c, lim(r.margen_efectivo)), paso, 'arriba');
+  let transf = redondearPrecio(sumar(eft, lim(r.recargo_transf)), paso, modo);
+  if (lim(r.recargo_transf) > 0 && transf <= eft) transf = redondearPrecio(sumar(eft, lim(r.recargo_transf)), paso, 'arriba');
+  return { eft, transf };
+};
+const MODOS_REDONDEO = { abajo: 'para abajo', arriba: 'para arriba', cercano: 'al más cercano' };
+const textoRegla = (r) => `Efectivo +${r.margen_efectivo}% · Transferencia +${r.recargo_transf}%${r.calculo === 'sobre_costo' ? ' (sobre el costo)' : ' (limpio)'} · redondeo ${r.redondeo > 0 ? `$${r.redondeo} ${MODOS_REDONDEO[r.redondeo_modo] || ''}` : 'sin redondear'}`;
 // Precio que le toca al cliente por cada producto (misma regla que la web: lista, oferta, revendedor, promo activa).
 // Se usa al AGREGAR productos en editar pedido, presupuesto y venta de mostrador. Si falla, devuelve {} y queda el precio base.
 const preciosParaCliente = async (ids, usuarioId) => {
@@ -2129,10 +2146,16 @@ function AdminVentaManual() {
     const sumarUno = (prev) => prev.map(i => i.id === p.id ? { ...i, qty: i.qty + 1 } : i);
     if (actual) { setItems(sumarUno); return; }
     // Precio con el descuento que le toca (promo programada, oferta y, si ya elegiste cliente, su lista/revendedor)
+    // _lista = precio normal (transferencia); _eft = precio en efectivo de la regla de su categoría
     const pr = (await preciosParaCliente([p.id], cliente?.id))[p.id];
-    const precio = pr ? pr.precio : (Number(p.precio_base) || 0);
-    setItems(prev => prev.some(i => i.id === p.id) ? sumarUno(prev) : [...prev, { ...p, qty: 1, precio_unitario: precio }]);
+    const nuevo = { ...p, qty: 1, _lista: pr ? pr.precio : (Number(p.precio_base) || 0), _eft: pr ? pr.precio_eft : (Number(p.precio_eft) || 0) };
+    nuevo.precio_unitario = precioSegunPago(nuevo, metodoPago);
+    setItems(prev => prev.some(i => i.id === p.id) ? sumarUno(prev) : [...prev, nuevo]);
   };
+  // Productos con precio en efectivo propio: cobrando en efectivo van a ese precio, con otro medio al de lista (transferencia)
+  function eftItem(i) { const e = Number(i._eft) || 0; return e > 0 && e < (Number(i._lista) || 0) ? e : 0; }
+  function precioSegunPago(i, metodo) { if (i._lista == null) return i.precio_unitario; return metodo === 'efectivo' && eftItem(i) ? eftItem(i) : Number(i._lista) || 0; }
+  useEffect(() => { setItems(prev => prev.map(i => i._precioManual ? i : { ...i, precio_unitario: precioSegunPago(i, metodoPago) })); }, [metodoPago]);
   const setQty = (id, qty) => setItems(items.map(i => {
     if (i.id !== id) return i;
     const stockMax = (i.permitir_sin_stock || i.es_digital || i.es_preventa) ? Infinity : Number(i.stock || 0);
@@ -2147,7 +2170,7 @@ function AdminVentaManual() {
     const ids = items.filter(i => !i._precioManual).map(i => i.id);
     if (!ids.length) return;
     let vigente = true;
-    preciosParaCliente(ids, cliente?.id).then(pr => { if (vigente) setItems(prev => prev.map(i => !i._precioManual && pr[i.id] ? { ...i, precio_unitario: pr[i.id].precio } : i)); });
+    preciosParaCliente(ids, cliente?.id).then(pr => { if (vigente) setItems(prev => prev.map(i => { if (i._precioManual || !pr[i.id]) return i; const n = { ...i, _lista: pr[i.id].precio, _eft: pr[i.id].precio_eft }; return { ...n, precio_unitario: precioSegunPago(n, metodoPago) }; })); });
     return () => { vigente = false; };
   }, [cliente?.id]);
 
@@ -2257,7 +2280,9 @@ function AdminVentaManual() {
                   {p.seccion_nombre && <div style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 4 }}><span style={{ width: 8, height: 8, borderRadius: '50%', background: p.seccion_color || '#888', display: 'inline-block' }}></span>{p.seccion_nombre}</div>}
                 </div>
                 <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                  <div style={{ fontWeight: 700 }}>{fmtARS(p.precio_base)}</div>
+                  {Number(p.precio_eft) > 0 && Number(p.precio_eft) < Number(p.precio_base)
+                    ? <><div className="pos-dual">EFT <b>{fmtARS(p.precio_eft)}</b></div><div className="pos-dual">TRANSF <b>{fmtARS(p.precio_base)}</b></div></>
+                    : <div style={{ fontWeight: 700 }}>{fmtARS(p.precio_base)}</div>}
                   <div style={{ fontSize: 11, color: p.stock > 0 ? 'var(--success)' : 'var(--danger)' }}>stock: {p.stock}</div>
                 </div>
               </div>
@@ -2299,7 +2324,8 @@ function AdminVentaManual() {
           <tbody>
             {items.map(i => (
               <tr key={i.id}>
-                <td><ItemProd id={i.id} nombre={i.nombre || i.modelo} imagen={i.imagen} tam={36} /></td>
+                <td><ItemProd id={i.id} nombre={i.nombre || i.modelo} imagen={i.imagen} tam={36} />
+                  {eftItem(i) > 0 && <div className="pos-dual" style={{ marginTop: 3 }}><span className={metodoPago === 'efectivo' ? 'on' : ''}>EFT <b>{fmtARS(eftItem(i))}</b></span> · <span className={metodoPago !== 'efectivo' ? 'on' : ''}>TRANSF <b>{fmtARS(i._lista)}</b></span></div>}</td>
                 <td><input type="number" value={i.qty} onChange={e => setQty(i.id, Number(e.target.value))} style={{ width: 60 }} /></td>
                 <td><input type="number" value={i.precio_unitario} onChange={e => setPrecio(i.id, Number(e.target.value))} style={{ width: 90 }} /></td>
                 <td style={{ fontWeight: 700 }}>{fmtARS(i.precio_unitario * i.qty)}</td>
@@ -3020,6 +3046,17 @@ function AdminCategorias() {
   };
   const [linkCat, setLinkCat] = useState(null); // categoría cuyo link se está compartiendo
   const [minEdit, setMinEdit] = useState(null); // {nombre, min, unidad} → compra mínima en unidades, combinando productos de la categoría
+  const [reglaEdit, setReglaEdit] = useState(null); // regla de precio: efectivo / transferencia desde el costo
+  const [guardandoRegla, setGuardandoRegla] = useState(false);
+  const guardarRegla = async (activa) => {
+    setGuardandoRegla(true);
+    try {
+      const r = await api.guardarReglaPrecioCategoria({ ...reglaEdit, activa });
+      toast(activa ? `Regla guardada · ${r.actualizados || 0} precio${r.actualizados === 1 ? '' : 's'} actualizado${r.actualizados === 1 ? '' : 's'}` : 'Regla desactivada');
+      setReglaEdit(null); load();
+    } catch (e) { toast(e.message, 'error'); }
+    setGuardandoRegla(false);
+  };
   const guardarMin = async (sacar) => {
     const min = sacar ? 0 : (parseInt(minEdit.min, 10) || 0);
     if (!sacar && min < 2) { toast('Poné un mínimo de 2 o más', 'error'); return; }
@@ -3136,11 +3173,13 @@ function AdminCategorias() {
             <strong style={{ fontSize: 14 }}>{c.nombre}</strong>
             <span style={{ fontSize: 12, color: 'var(--text-muted)', marginLeft: 8 }}>{c.cantidad} producto{c.cantidad !== 1 ? 's' : ''}</span>
             {c.min_unidades > 1 && <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--primary)', background: 'var(--primary-light)', borderRadius: 999, padding: '2px 8px', marginLeft: 8, whiteSpace: 'nowrap' }}>Mín. {c.min_unidades} {c.min_unidad || 'unidades'}</span>}
+            {c.precio_regla?.activa && <span className="cat-regla-chip" title={textoRegla(c.precio_regla)}>EFT +{c.precio_regla.margen_efectivo}% · TRANSF +{c.precio_regla.recargo_transf}%</span>}
           </div>
           <button onClick={() => toggleVisible(c.nombre)} title={c.visible ? 'Ocultar' : 'Mostrar'} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 16 }}>{c.visible ? <Eye size={16} /> : <EyeOff size={16} />}</button>
           <button className="btn btn-outline btn-sm" onClick={() => setSeoEdit({ nombre: c.nombre, titulo: c.titulo || '', descripcion: c.descripcion || '' })} title="Título y texto de la página de esta categoría (Google)"><Globe size={14} style={{ verticalAlign: '-2px' }} /> Google</button>
           <button className="btn btn-outline btn-sm" onClick={() => setLinkCat(c)} title="Link de esta categoría para WhatsApp y redes"><Share2 size={14} style={{ verticalAlign: '-2px' }} /> Compartir</button>
           <button className="btn btn-outline btn-sm" onClick={() => setMinEdit({ nombre: c.nombre, min: c.min_unidades > 1 ? String(c.min_unidades) : '', unidad: c.min_unidad || '', tenia: c.min_unidades > 1 })} title="Compra mínima de esta categoría, combinando productos"><Layers size={14} style={{ verticalAlign: '-2px' }} /> Mínimo</button>
+          <button className="btn btn-outline btn-sm" onClick={() => setReglaEdit({ nombre: c.nombre, ...(c.precio_regla || {}), tenia: !!c.precio_regla?.activa, ejemplo: '20000' })} title="Precio en efectivo y por transferencia calculados desde el costo"><DollarSign size={14} style={{ verticalAlign: '-2px' }} /> Precios</button>
           <button className="btn btn-outline btn-sm" onClick={() => setRenaming({ nombre: c.nombre, nuevo: c.nombre })}>Renombrar</button>
           <button className="btn btn-outline btn-sm" onClick={() => setMerging({ desde: c.nombre, hasta: '' })}>Fusionar</button>
           <button className="btn btn-danger btn-sm" onClick={() => doDelete(c.nombre)}><Trash2 size={15} style={{ verticalAlign: '-2px' }} /></button>
@@ -3192,6 +3231,50 @@ function AdminCategorias() {
                 {minEdit.tenia && <button className="btn btn-outline" style={{ marginRight: 'auto' }} onClick={() => guardarMin(true)}>Quitar mínimo</button>}
                 <button className="btn btn-outline" onClick={() => setMinEdit(null)}>Cancelar</button>
                 <button className="btn btn-primary" onClick={() => guardarMin(false)}>Guardar</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+      {reglaEdit && (() => {
+        const ej = preciosDesdeCosto(Number(reglaEdit.ejemplo) || 0, reglaEdit);
+        const setR = (k, v) => setReglaEdit({ ...reglaEdit, [k]: v });
+        const pctIn = (k) => <input type="number" min="0" max="90" step="0.5" value={reglaEdit[k] ?? ''} onChange={e => setR(k, e.target.value)} />;
+        return (
+          <div className="modal-overlay" onClick={() => setReglaEdit(null)}>
+            <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 560 }}>
+              <div className="modal-header"><span className="modal-title">Precios de "{reglaEdit.nombre}"</span><button className="modal-close" onClick={() => setReglaEdit(null)}><X size={16} /></button></div>
+              <div className="modal-body">
+                <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 14 }}>Cargás el costo en cada producto y los dos precios se calculan solos. El precio de lista es el de transferencia; pagando en efectivo (web y punto de venta) se cobra el de efectivo. Si cambiás algo acá, se recalculan todos los productos de la categoría, menos los que tengan precio a mano.</p>
+                <div className="form-row">
+                  <div className="form-group"><label className="form-label">Ganancia en efectivo (%)</label>{pctIn('margen_efectivo')}</div>
+                  <div className="form-group"><label className="form-label">Recargo por transferencia (%)</label>{pctIn('recargo_transf')}</div>
+                </div>
+                <div className="form-row">
+                  <div className="form-group"><label className="form-label">Cómo se suma el %</label>
+                    <select value={reglaEdit.calculo || 'limpio'} onChange={e => setR('calculo', e.target.value)}>
+                      <option value="limpio">Limpio sobre el precio (costo ÷ 0,80)</option>
+                      <option value="sobre_costo">Sobre el costo (costo × 1,20)</option>
+                    </select></div>
+                  <div className="form-group"><label className="form-label">Redondeo</label>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <select value={String(reglaEdit.redondeo ?? 500)} onChange={e => setR('redondeo', Number(e.target.value))} style={{ flex: 1 }}>
+                        {[0, 10, 50, 100, 500, 1000].map(v => <option key={v} value={v}>{v ? `De a $${v}` : 'Sin redondear'}</option>)}
+                      </select>
+                      <select value={reglaEdit.redondeo_modo || 'abajo'} onChange={e => setR('redondeo_modo', e.target.value)} disabled={!Number(reglaEdit.redondeo)} style={{ flex: 1 }}>
+                        {Object.entries(MODOS_REDONDEO).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                      </select>
+                    </div></div>
+                </div>
+                <div className="regla-ejemplo">
+                  <label>Ejemplo con un costo de $<input type="number" value={reglaEdit.ejemplo} onChange={e => setR('ejemplo', e.target.value)} /></label>
+                  {ej ? <div className="rp-precios"><div><span>Efectivo</span><b>{fmtARS(ej.eft)}</b></div><div><span>Transferencia</span><b>{fmtARS(ej.transf)}</b></div><div><span>Ganancia en efectivo</span><b>{fmtARS(ej.eft - Number(reglaEdit.ejemplo))}</b></div></div> : null}
+                </div>
+              </div>
+              <div className="modal-footer">
+                {reglaEdit.tenia && <button className="btn btn-outline" style={{ marginRight: 'auto' }} disabled={guardandoRegla} onClick={() => guardarRegla(false)}>Desactivar</button>}
+                <button className="btn btn-outline" onClick={() => setReglaEdit(null)}>Cancelar</button>
+                <button className="btn btn-primary" disabled={guardandoRegla} onClick={() => guardarRegla(true)}>{guardandoRegla ? 'Guardando…' : 'Guardar y recalcular'}</button>
               </div>
             </div>
           </div>
@@ -3989,10 +4072,17 @@ function ProductModal({ product, onClose }) {
     setFotosNuevas(prev => prev.includes(u) ? prev : [...prev, u]); setUrlFoto('');
   };
 
+  // Regla de precio de la categoría (efectivo / transferencia desde el costo)
+  const [reglasCat, setReglasCat] = useState({});
+  useEffect(() => { api.getCategoriasAdmin('all').then(l => { const m = {}; (l || []).forEach(c => { if (c.precio_regla?.activa) m[String(c.nombre).trim().toLowerCase()] = c.precio_regla; }); setReglasCat(m); }).catch(() => {}); }, []);
+  const reglaCat = reglasCat[String(f.categoria || '').trim().toLowerCase()] || null;
+  const precioAuto = !!reglaCat && !f.precio_manual && !varData.usa_variantes;
+  const calcRegla = reglaCat ? preciosDesdeCosto(f.precio_original, reglaCat) : null;
   const save = async () => {
     setSaving(true);
     try {
       const payload = { ...f, usa_variantes: !!varData.usa_variantes };
+      if (precioAuto && calcRegla) { payload.precio_base = calcRegla.transf; payload.precio_eft = calcRegla.eft; }
       if (!yaCreado && fotosNuevas.length) payload.imagen = fotosNuevas[0];
       const cambioCosto = yaCreado && Number(f.precio_original) > 0 && Number(f.precio_original) !== costoInicial;
       if (cambioCosto && costoVentas) payload.aplicar_costo_ventas = true;
@@ -4077,11 +4167,27 @@ function ProductModal({ product, onClose }) {
                     <select value={f.moneda} onChange={e => setF({ ...f, moneda: e.target.value })}><option value="ARS">ARS</option><option value="USD">USD</option><option value="USDT">USDT</option></select></div>
                 </div>
                 <div className="form-row">
-                  <div className="form-group"><label className="form-label">Precio base *{varData.usa_variantes && <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}> — lo maneja cada variante</span>}</label><input type="number" disabled={varData.usa_variantes} style={varData.usa_variantes ? { opacity: .5 } : undefined} value={f.precio_base === 0 && f._priceCleared ? '' : f.precio_base} onFocus={e => { if (Number(e.target.value) === 0) { setF({ ...f, precio_base: '', _priceCleared: true }); } }} onChange={e => setF({ ...f, precio_base: e.target.value === '' ? '' : Number(e.target.value), _priceCleared: e.target.value === '' })} onBlur={e => setF({ ...f, precio_base: Number(e.target.value) || 0, _priceCleared: false })} /></div>
+                  <div className="form-group"><label className="form-label">Precio base *{varData.usa_variantes && <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}> — lo maneja cada variante</span>}</label><input type="number" disabled={varData.usa_variantes || precioAuto} style={varData.usa_variantes || precioAuto ? { opacity: .5 } : undefined} value={precioAuto ? (calcRegla ? calcRegla.transf : '') : (f.precio_base === 0 && f._priceCleared ? '' : f.precio_base)} onFocus={e => { if (Number(e.target.value) === 0) { setF({ ...f, precio_base: '', _priceCleared: true }); } }} onChange={e => setF({ ...f, precio_base: e.target.value === '' ? '' : Number(e.target.value), _priceCleared: e.target.value === '' })} onBlur={e => setF({ ...f, precio_base: Number(e.target.value) || 0, _priceCleared: false })} /></div>
                   <div className="form-group"><label className="form-label">Precio oferta</label><input type="number" disabled={varData.usa_variantes} style={varData.usa_variantes ? { opacity: .5 } : undefined} value={f.precio_oferta || ''} onChange={e => setF({ ...f, precio_oferta: e.target.value === '' ? '' : Number(e.target.value) })} onBlur={e => setF({ ...f, precio_oferta: Number(e.target.value) || 0 })} placeholder="0 = sin oferta" /></div>
                   <div className="form-group"><label className="form-label">Precio de costo (lo que te sale)</label><input type="number" value={f.precio_original || ''} onChange={e => setF({ ...f, precio_original: e.target.value === '' ? '' : Number(e.target.value) })} onBlur={e => setF({ ...f, precio_original: Number(e.target.value) || 0 })} placeholder="Para calcular ganancia" />
                     {yaCreado && Number(f.precio_original) > 0 && Number(f.precio_original) !== costoInicial && <label className="costo-ventas"><input type="checkbox" checked={costoVentas} onChange={e => setCostoVentas(e.target.checked)} /> Usarlo también en las ventas ya hechas</label>}</div>
                 </div>
+                {reglaCat && !varData.usa_variantes && (
+                  <div className="regla-precio-box">
+                    <div className="rp-head"><DollarSign size={15} /><b>Precio por regla de "{f.categoria}"</b><span>{textoRegla(reglaCat)}</span></div>
+                    {!f.precio_manual ? (
+                      calcRegla
+                        ? <div className="rp-precios"><div><span>Efectivo</span><b>{fmtARS(calcRegla.eft)}</b></div><div><span>Transferencia</span><b>{fmtARS(calcRegla.transf)}</b></div><div><span>Ganancia en efectivo</span><b>{fmtARS(calcRegla.eft - Number(f.precio_original))}</b></div></div>
+                        : <div className="rp-aviso">Cargá el precio de costo y los dos precios se calculan solos.</div>
+                    ) : (
+                      <div className="form-row" style={{ marginTop: 8 }}>
+                        <div className="form-group"><label className="form-label">Precio en efectivo</label><input type="number" value={f.precio_eft || ''} onChange={e => setF({ ...f, precio_eft: e.target.value === '' ? '' : Number(e.target.value) })} onBlur={e => setF({ ...f, precio_eft: Number(e.target.value) || 0 })} placeholder={calcRegla ? String(calcRegla.eft) : ''} /></div>
+                        <div className="form-group" style={{ alignSelf: 'end' }}><small className="form-hint">El precio base de arriba es el de transferencia.</small></div>
+                      </div>
+                    )}
+                    <label className="rp-manual"><input type="checkbox" checked={!!f.precio_manual} onChange={e => setF({ ...f, precio_manual: e.target.checked, ...(e.target.checked && calcRegla ? { precio_base: Number(f.precio_base) || calcRegla.transf, precio_eft: Number(f.precio_eft) || calcRegla.eft } : {}) })} /> Poner los precios a mano en este producto</label>
+                  </div>
+                )}
                 <div className="form-row">
                   <div className="form-group"><label className="form-label">Stock *{varData.usa_variantes && <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}> — lo maneja cada variante</span>}</label><input type="number" disabled={varData.usa_variantes} style={varData.usa_variantes ? { opacity: .5 } : undefined} value={f.stock} onChange={e => setF({ ...f, stock: Number(e.target.value) })} /></div>
                   <div className="form-group"><label className="form-label">Stock mínimo</label><input type="number" disabled={varData.usa_variantes} style={varData.usa_variantes ? { opacity: .5 } : undefined} value={f.stock_minimo} onChange={e => setF({ ...f, stock_minimo: Number(e.target.value) })} /></div>
@@ -4273,6 +4379,7 @@ function ImportModal({ onClose }) {
               costo: precio, oferta: oferta < precio ? oferta : 0, costoReal: costoReal > 0 ? costoReal : 0,
               stock: kStock ? Math.trunc(numCelda(pick(r, /^stock$/i))) : null,
               sku: txtCelda(pick(r, /^sku$|codigo|código/i)),
+              compatibilidad: txtCelda(pick(r, /compatib/i)), marca: txtCelda(pick(r, /^marca$/i)),
               // En el Excel de la tienda la descripción vuelve con sus saltos de línea
               descripcion: esExport ? String(desc ?? '').replace(/\r\n/g, '\n').trim() : txtCelda(desc),
               peso: numCelda(pick(r, /peso|weight|kg/i)), alto: numCelda(pick(r, /alto|height/i)), ancho: numCelda(pick(r, /ancho|width/i)), largo: numCelda(pick(r, /profund|largo|length/i)),

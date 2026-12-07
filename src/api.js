@@ -297,6 +297,8 @@ export async function saveCategoriaSeo(data) { _catsInfo = null; return f('/api/
 // Compra mínima por categoría (en unidades, combinando productos de la categoría)
 let _minCat = null;
 export function getMinimosCategoria() { if (!_minCat) _minCat = f('/api/categorias-minimos').catch(() => { _minCat = null; return []; }); return _minCat; }
+// Regla de precio por categoría: { nombre, activa, margen_efectivo, recargo_transf, calculo, redondeo, redondeo_modo } → recalcula sus productos
+export async function guardarReglaPrecioCategoria(data) { return f('/api/categorias/precio-regla', { method: 'POST', body: JSON.stringify(data) }); }
 export async function guardarMinimoCategoria(data) { _minCat = null; return f('/api/categorias/minimo', { method: 'POST', body: JSON.stringify(data) }); }
 export async function getPaginas(seccion_id) { return f(`/api/paginas${seccion_id ? `?seccion_id=${seccion_id}` : ''}`); }
 export async function getPagina(id) { return f(`/api/paginas/${id}`); }

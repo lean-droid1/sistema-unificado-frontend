@@ -2226,6 +2226,9 @@ function InfoPage() {
 // TARJETA DE PRODUCTO — una sola para toda la tienda (inicio, tiendas, búsqueda, favoritos, relacionados)
 // Precio con las mismas reglas que el carrito: lista del cliente → oferta → promo / revendedor.
 // ═══════════════════════════════════════════════════════════
+// Precio en efectivo propio del producto (regla de precio de su categoría). Solo si es menor que el que paga por transferencia.
+const eftDe = (p, final) => { const e = Number(p?.precio_eft) || 0; return !p?.es_preventa && !p?.usa_variantes && e > 0 && e < Number(final) ? e : 0; };
+const pctEft = (eft, final) => final > 0 ? Math.round((1 - eft / final) * 100) : 0;
 function precioTarjeta(p, ctx, secId) {
   const { precioLista, precioEfectivo, ajusteCliente, promos } = ctx;
   const lista = precioLista(p);
@@ -2483,6 +2486,7 @@ function TarjetaProducto({ p, secId, usd }) {
             ? <><span className="price-old">{fmtP(p.precio_base)}</span><span className="price-new con-desc">{fmtP(reserva)}</span></>
             : <span className="price-new">{fmtP(reserva)}</span>)
           : p.usa_variantes && Number(p.precio_desde) > 0 ? <span className="price-new"><small>desde </small>{fmtMon(desdeTarjeta(p, ctx, sid), p.moneda_desde || 'ARS')}</span>
+          : eftDe(p, pr.final) ? <div className="precio-dual"><span className="pd-eft"><span className="pd-lbl">Efectivo</span><span className="price-new">{fmtP(eftDe(p, pr.final))}</span></span><span className="pd-transf">Transferencia <b>{fmtP(pr.final)}</b></span></div>
           : pr.final > 0 ? <>{pr.original && <span className="price-old">{fmtP(pr.original)}</span>}<span className={`price-new${pr.original ? ' con-desc' : ''}`}>{fmtP(pr.final)}</span></>
           : <span className="tp-consultar">Consultar precio</span>}
         </div>
@@ -2566,6 +2570,7 @@ function VistaRapida({ producto, onClose }) {
           <div className="product-cat">{p.categoria}</div>
           <h3 className="vr-titulo">{p.nombre || p.modelo}</h3>
           {p.usa_variantes ? <div className="vr-precio"><span className="price-new">{Number(p.precio_desde) > 0 ? <><small>desde </small>{fmtMon(desdeTarjeta(p, ctx, sid), p.moneda_desde || 'ARS')}</> : 'Varias opciones'}</span></div>
+            : eftDe(p, pr.final) ? <div className="vr-precio precio-dual"><span className="pd-eft"><span className="pd-lbl">Efectivo</span><span className="price-new">{fmtP(eftDe(p, pr.final))}</span></span><span className="pd-transf">Transferencia <b>{fmtP(pr.final)}</b></span></div>
             : pr.final > 0 ? <div className="vr-precio">{pr.original && <span className="price-old">{fmtP(pr.original)}</span>}<span className={`price-new${pr.original ? ' con-desc' : ''}`}>{fmtP(pr.final)}</span></div>
             : <div className="vr-precio"><span className="tp-consultar">Consultar precio</span></div>}
           {pr.ahorro > 0 && <div className="vr-ahorro">Ahorrás {fmtP(pr.ahorro)}{pr.promo ? ` · ${pr.promo}` : ''}</div>}
@@ -4668,6 +4673,7 @@ function ProductDetailPage() {
   // Precio tachado: el más alto entre la lista del cliente y el precio antes de la promo (igual que en las tarjetas)
   const anclaSinVar = !tieneVariantes ? Math.max(precioLista(p), precioSinPromo) : 0;
   const precioOriginal = !tieneVariantes ? (anclaSinVar > precioFinal ? anclaSinVar : null) : (hayPromo ? precioSinPromo : null);
+  const eftPdp = !tieneVariantes ? eftDe(p, precioFinal) : 0; // precio en efectivo (regla de la categoría)
   const sinStock = !tieneVariantes && (!p.stock || p.stock <= 0) && !p.permitir_sin_stock && !p.es_digital && !sec?.ignorar_stock && !sec?.permitir_sin_stock;
   // Tope de cantidad: el mismo criterio que el servidor (las variantes, preventas, digitales y tiendas que ignoran stock no tienen)
   const topeQty = (tieneVariantes || p.permitir_sin_stock || p.es_digital || p.es_preventa || sec?.ignorar_stock || sec?.permitir_sin_stock) ? Infinity : Number(p.stock || 0);
@@ -4687,7 +4693,7 @@ function ProductDetailPage() {
   })();
   useEffect(() => { if (varImg) setMainImg(varImg); }, [varImg]);
 
-  const preciosMetodo = metodosPago.filter(m => m.activo).map(m => {
+  const preciosMetodo = (eftPdp ? [] : metodosPago).filter(m => m.activo).map(m => {
     const descStr = (config[`descuento_${m.nombre.toLowerCase().replace(/\s+/g, '_')}`] || '').trim();
     const desc = parseFloat(descStr);
     if (!desc || isNaN(desc)) return null;
@@ -4773,7 +4779,12 @@ function ProductDetailPage() {
           <h1 className="pdp-title">{p.nombre || p.modelo}</h1>
 
           {!p.es_preventa && <div className="pdp-price">
-            {tieneVariantes && !matched ? (
+            {eftPdp ? (
+              <div className="precio-dual pdp-dual">
+                <span className="pd-eft"><span className="pd-lbl">Efectivo</span><span className="pdp-price-new">{fmtARS(eftPdp)}</span><span className="pd-off">{pctEft(eftPdp, precioFinal)}% menos</span></span>
+                <span className="pd-transf">Transferencia <b>{fmtARS(precioFinal)}</b></span>
+              </div>
+            ) : tieneVariantes && !matched ? (
               <span className="pdp-price-new">desde {fmtMon(precioFinal, monedaFinal)}</span>
             ) : matched && Number(matched.precio_oferta) > 0 && Number(matched.precio_oferta) < Number(matched.precio) ? (
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
@@ -4788,7 +4799,7 @@ function ProductDetailPage() {
             ) : (
               <span className="pdp-price-new">{fmtMon(precioFinal, monedaFinal)}</span>
             )}
-            {precioOriginal && !tieneVariantes && precioOriginal > precioFinal && (
+            {!eftPdp && precioOriginal && !tieneVariantes && precioOriginal > precioFinal && (
               <div className="pdp-ahorro">Ahorrás <b>{fmtARS(precioOriginal - precioFinal)}</b>{promoInfoProd && promoInfoProd.nombre && !promoInfoProd.esRevendedor ? <span> · {promoInfoProd.nombre}</span> : null}</div>
             )}
             {promoInfoProd && promoInfoProd.hasta && <CuentaRegresiva hasta={promoInfoProd.hasta} />}
