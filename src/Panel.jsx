@@ -3364,6 +3364,7 @@ function AdminProductos() {
   const [total, setTotal] = useState(0);
   const [showAdd, setShowAdd] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [showFotosSku, setShowFotosSku] = useState(false);
   const [editProd, setEditProd] = useState(null);
   const [showPriceAdj, setShowPriceAdj] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
@@ -3566,6 +3567,7 @@ function AdminProductos() {
         <div className="prod-toolbar">
           <button className="btn btn-primary btn-sm" onClick={() => setShowAdd(true)}>+ Nuevo</button>
           <button className="btn btn-outline btn-sm" onClick={() => setShowImport(true)}><Archive size={15} style={{ verticalAlign: '-2px' }} /> Importar</button>
+          <button className="btn btn-outline btn-sm" onClick={() => setShowFotosSku(true)} title="Cargar fotos de muchos productos a la vez, por SKU"><Camera size={15} style={{ verticalAlign: '-2px' }} /> Fotos por SKU</button>
           <button className="btn btn-outline btn-sm" onClick={() => descargarExcel()} disabled={bajando} title="Baja a Excel todo lo que estás viendo (sección, categoría, búsqueda y stock), de todas las páginas"><Download size={15} style={{ verticalAlign: '-2px' }} /> {bajando ? 'Descargando…' : 'Descargar Excel'}</button>
           <div className="mas-wrap">
             <button className="btn btn-outline btn-sm" onClick={() => setMenuMas(v => !v)} aria-expanded={menuMas}>Más <ChevronDown size={14} /></button>
@@ -3701,6 +3703,7 @@ function AdminProductos() {
       {showAdd && <ProductModal onClose={() => { setShowAdd(false); load(); }} />}
       {editProd && <ProductModal product={editProd} onClose={() => { setEditProd(null); load(); }} />}
       {showImport && <ImportModal onClose={() => { setShowImport(false); load(); }} />}
+      {showFotosSku && <FotosPorSkuModal onClose={() => { setShowFotosSku(false); load(); }} />}
       {showPriceAdj && <PriceAdjustModal categorias={categorias} onClose={() => { setShowPriceAdj(false); load(); }} />}
       {showHistory && <PriceHistoryModal onClose={() => setShowHistory(false)} />}
       {showMasa && (
@@ -4316,6 +4319,95 @@ const numCelda = (v) => { if (typeof v === 'number') return v; const t = String(
 
 const redondearA = (v, paso) => paso > 0 ? Math.round(v / paso) * paso : Math.round(v);
 
+// ─── FOTOS MASIVAS POR SKU ───
+// Carpeta con una subcarpeta por producto nombrada con su SKU (REP-4600/01.jpg) o fotos sueltas con el SKU en el
+// nombre (REP-4600_01.jpg). Cada foto se sube y se agrega a la galería del producto en orden: la primera queda principal.
+function FotosPorSkuModal({ onClose }) {
+  const { toast } = useContext(Ctx);
+  const [grupos, setGrupos] = useState(null); // [{ sku, files }]
+  const [saltarConFotos, setSaltarConFotos] = useState(true);
+  const [prog, setProg] = useState(null); // { hechos, total, actual }
+  const [res, setRes] = useState(null);
+  const esImg = (f) => /\.(jpe?g|png|webp)$/i.test(f.name);
+  const skuDe = (f) => {
+    const partes = String(f.webkitRelativePath || '').split('/').filter(Boolean);
+    if (partes.length >= 2) return partes[partes.length - 2].trim();
+    return f.name.replace(/\.[^.]+$/, '').replace(/[_ ]\d{1,2}$/, '').trim();
+  };
+  const elegir = (lista) => {
+    const m = new Map();
+    [...(lista || [])].filter(esImg).forEach(f => { const s = skuDe(f); if (!s) return; if (!m.has(s)) m.set(s, []); m.get(s).push(f); });
+    const orden = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+    setGrupos([...m.entries()].map(([sku, files]) => ({ sku, files: files.sort((a, b) => orden(a.name, b.name)) })).sort((a, b) => orden(a.sku, b.sku)));
+    setRes(null);
+  };
+  const totalFotos = (grupos || []).reduce((s, g) => s + g.files.length, 0);
+  const subir = async () => {
+    let hechos = 0;
+    const r = { productos: 0, fotos: 0, noEncontrados: [], salteados: [], errores: [] };
+    for (const g of grupos) {
+      setProg({ hechos, total: totalFotos, actual: g.sku });
+      let prod = null;
+      try { prod = await api.getProductoPorCodigo(g.sku); } catch { prod = null; }
+      if (!prod?.id) { r.noEncontrados.push(g.sku); hechos += g.files.length; continue; }
+      if (saltarConFotos) {
+        const ya = await api.getProductoImagenes(prod.id).catch(() => []);
+        if ((ya || []).length) { r.salteados.push(g.sku); hechos += g.files.length; continue; }
+      }
+      let k = 0;
+      for (const f of g.files) {
+        try { const up = await api.uploadImagen(f); await api.addProductoImagen(prod.id, up.url, k); k++; r.fotos++; }
+        catch (e) { r.errores.push(`${g.sku} (${f.name}): ${e.message}`); }
+        hechos++; setProg({ hechos, total: totalFotos, actual: g.sku });
+      }
+      if (k) r.productos++;
+    }
+    setProg(null); setRes(r);
+    toast(`${r.fotos} fotos cargadas en ${r.productos} productos`, r.errores.length ? 'warning' : 'success');
+  };
+  return (
+    <div className="modal-overlay" onClick={prog ? undefined : onClose}>
+      <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 620 }}>
+        <div className="modal-header"><span className="modal-title">Fotos por SKU</span>{!prog && <button className="modal-close" onClick={onClose}><X size={16} /></button>}</div>
+        <div className="modal-body">
+          <p className="form-hint" style={{ marginBottom: 12 }}>Elegí una carpeta con una subcarpeta por producto, nombrada con su SKU (ej. <b>REP-4600/01.jpg</b>), o fotos sueltas con el SKU en el nombre (ej. <b>REP-4600_01.jpg</b>). Se cargan en la galería en ese orden y la primera queda como foto principal.</p>
+          {!prog && !res && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+              <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer' }}>Elegir carpeta<input type="file" multiple webkitdirectory="" directory="" hidden onChange={e => elegir(e.target.files)} /></label>
+              <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer' }}>Elegir fotos sueltas<input type="file" multiple accept="image/*" hidden onChange={e => elegir(e.target.files)} /></label>
+            </div>
+          )}
+          {grupos && !res && (
+            <>
+              <div style={{ fontSize: 13, marginBottom: 8 }}><b>{grupos.length}</b> producto{grupos.length === 1 ? '' : 's'} · <b>{totalFotos}</b> foto{totalFotos === 1 ? '' : 's'}</div>
+              <div className="fotos-sku-lista">{grupos.map(g => <div key={g.sku}><span>{g.sku}</span><span>{g.files.length} foto{g.files.length === 1 ? '' : 's'}</span></div>)}</div>
+              <label className="rp-manual"><input type="checkbox" checked={saltarConFotos} disabled={!!prog} onChange={e => setSaltarConFotos(e.target.checked)} /> Saltear los productos que ya tienen fotos</label>
+            </>
+          )}
+          {prog && (
+            <div style={{ marginTop: 12 }}>
+              <div style={{ fontSize: 13, marginBottom: 6 }}>Subiendo {prog.actual} · {prog.hechos} de {prog.total}</div>
+              <div className="fotos-sku-barra"><div style={{ width: `${Math.round(prog.hechos / Math.max(1, prog.total) * 100)}%` }} /></div>
+            </div>
+          )}
+          {res && (
+            <div style={{ fontSize: 13, display: 'grid', gap: 6 }}>
+              <div><b>{res.fotos}</b> fotos cargadas en <b>{res.productos}</b> productos.</div>
+              {res.salteados.length > 0 && <div>Ya tenían fotos (no se tocaron): {res.salteados.join(', ')}</div>}
+              {res.noEncontrados.length > 0 && <div style={{ color: 'var(--warning)' }}>No hay productos con estos SKU: {res.noEncontrados.join(', ')}</div>}
+              {res.errores.length > 0 && <div style={{ color: 'var(--danger)' }}>Fallaron {res.errores.length}: {res.errores.slice(0, 5).join(' · ')}{res.errores.length > 5 ? '…' : ''}</div>}
+            </div>
+          )}
+        </div>
+        <div className="modal-footer">
+          <button className="btn btn-outline" onClick={onClose} disabled={!!prog}>{res ? 'Cerrar' : 'Cancelar'}</button>
+          {!res && <button className="btn btn-primary" disabled={!grupos?.length || !!prog} onClick={subir}>{prog ? 'Subiendo…' : 'Subir fotos'}</button>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ImportModal({ onClose }) {
   const { secciones, adminSeccion, toast } = useContext(Ctx);
   const [data, setData] = useState(null);
@@ -4385,7 +4477,7 @@ function ImportModal({ onClose }) {
               peso: numCelda(pick(r, /peso|weight|kg/i)), alto: numCelda(pick(r, /alto|height/i)), ancho: numCelda(pick(r, /ancho|width/i)), largo: numCelda(pick(r, /profund|largo|length/i)),
               ...(esExport
                 ? { id: Math.trunc(numCelda(r[kId])) || null, ...(kVis ? { visible: !/^(no|n|0|false|oculto)$/i.test(txtCelda(r[kVis])) } : {}) }
-                : { posicion: idx + 1 }),
+                : { posicion: idx + 1, ...(kVis ? { visible: !/^(no|n|0|false|oculto)$/i.test(txtCelda(r[kVis])) } : {}) }),
             });
           }
         });

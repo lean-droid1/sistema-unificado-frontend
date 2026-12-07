@@ -2085,3 +2085,11 @@ html.dark .min-cat.ok { background: rgba(34,197,94,0.14); }
 .pos-dual { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
 .pos-dual b { color: var(--text-secondary); font-weight: 700; }
 .pos-dual .on { color: var(--success); }
+
+/* Fotos por SKU (carga masiva) */
+.fotos-sku-lista { max-height: 220px; overflow: auto; border: 1px solid var(--border-light); border-radius: var(--radius-sm); margin-bottom: 10px; }
+.fotos-sku-lista > div { display: flex; justify-content: space-between; padding: 5px 10px; font-size: 12.5px; border-bottom: 1px solid var(--border-light); }
+.fotos-sku-lista > div:last-child { border-bottom: none; }
+.fotos-sku-lista span:last-child { color: var(--text-muted); }
+.fotos-sku-barra { height: 8px; background: var(--border-light); border-radius: 999px; overflow: hidden; }
+.fotos-sku-barra > div { height: 100%; background: var(--primary); transition: width .2s; }
