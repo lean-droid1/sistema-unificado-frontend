@@ -4727,6 +4727,8 @@ function ProductDetailPage() {
   };
   const umbralGratis = Number(config['envio_gratis_desde_' + (p.seccion_id || sec?.id)]) || 0;
   const retiroTxt = retiroDe ? retiroDe(p) : ''; // categoría que no se envía: solo retiro en el local
+  // Productos de solo retiro: sin carteles de envío/despacho
+  const prodBadgesVer = retiroTxt ? prodBadges.filter(b => !/env[ií]o|despach|correo|andreani|paqueter/i.test(String(b.texto || ''))) : prodBadges;
   const envioGratisProd = !retiroTxt && !p.excluir_envio_gratis && (!!p.envio_gratis || (umbralGratis > 0 && precioFinal >= umbralGratis));
   const precioViejoStr = precioOriginal ? fmtARS(precioOriginal) : (matched && Number(matched.precio_oferta) > 0 && Number(matched.precio_oferta) < Number(matched.precio) ? fmtMon(matched.precio, monedaFinal) : '');
   const allImages = gallery.length ? gallery.map(g => g.url) : [p.imagen].filter(Boolean);
@@ -4979,9 +4981,9 @@ function ProductDetailPage() {
           {p.notas && <div className="pdp-note"><FileText size={15} style={{ verticalAlign: '-2px' }} /> {p.notas}</div>}
 
           {/* Carteles de confianza */}
-          {prodBadges.length > 0 && (
+          {prodBadgesVer.length > 0 && (
             <div className="pdp-badges">
-              {prodBadges.map(b => (
+              {prodBadgesVer.map(b => (
                 <div key={b.id} className="pdp-badge"><RenderIcon value={b.icono} size={16} /><span>{b.texto}</span></div>
               ))}
             </div>
@@ -4993,8 +4995,8 @@ function ProductDetailPage() {
               <span><b>Aprendé en nuestro curso: {cursoRel.titulo}</b><small>{cuandoCurso(cursoRel)}</small></span>
             </a>
           )}
-          {/* Calculador de envío por código postal (misma cotización que el carrito) */}
-          <EnvioCalculadorProducto producto={{ ...p, seccion_id: p.seccion_id || sec?.id }} varianteId={matched?.id} qty={qty} />
+          {/* Calculador de envío por código postal (misma cotización que el carrito); no va en productos de solo retiro */}
+          {!retiroTxt && <EnvioCalculadorProducto producto={{ ...p, seccion_id: p.seccion_id || sec?.id }} varianteId={matched?.id} qty={qty} />}
         </div>
       </div>
 
