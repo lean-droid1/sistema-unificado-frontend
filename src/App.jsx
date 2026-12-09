@@ -1455,7 +1455,8 @@ const RED_LABELS = {
 function redIconTipo(tipo) { return (tipo === 'whatsapp_canal' || tipo === 'whatsapp_grupo') ? 'whatsapp' : tipo; }
 
 function HeaderSearch() {
-  const { globalSearch, setGlobalSearch, doGlobalSearch, globalResults, setGlobalResults, nav, secciones, getPrice, userLista, precioFinalCliente, promos, page, selectedProduct, seccionActual } = useContext(Ctx);
+  const ctx = useContext(Ctx);
+  const { globalSearch, setGlobalSearch, doGlobalSearch, globalResults, setGlobalResults, nav, secciones, getPrice, userLista, precioFinalCliente, promos, page, selectedProduct, seccionActual } = ctx;
   const [open, setOpen] = useState(false);
   const wrapRef = useRef(null);
   const inputRef = useRef(null);
@@ -1514,7 +1515,17 @@ function HeaderSearch() {
                     <div className="search-dd-name" title={p.nombre || p.modelo}>{p.nombre || p.modelo}</div>
                     <div className="search-dd-sec">{p.secNombre}</div>
                   </div>
-                  {(() => { const _pr = precioFinalCliente(p, promos, p.secId); return _pr > 0 ? <div className="search-dd-price">{fmtARS(_pr)}</div> : null; })()}
+                  {(() => {
+                    // Mismo precio que la tarjeta: oferta/promo tachada, o efectivo y transferencia
+                    const mon = p.moneda || 'ARS';
+                    if (p.usa_variantes) { const d = desdeTarjeta(p, ctx, p.secId); return d > 0 ? <div className="search-dd-price"><small className="dd-desde">desde</small>{fmtMon(d, p.moneda_desde || mon)}</div> : null; }
+                    const pr = precioTarjeta(p, ctx, p.secId);
+                    if (!(pr.final > 0)) return null;
+                    const eft = eftDe(p, pr.final);
+                    if (eft) return <div className="search-dd-price dd-dual"><span className="dd-main">{fmtMon(eft, mon)}<small className="dd-tag">efectivo</small></span><span className="dd-sub">Transf. {fmtMon(pr.final, mon)}</span></div>;
+                    if (pr.original) return <div className="search-dd-price dd-dual"><span className="dd-old">{fmtMon(pr.original, mon)}</span><span className="dd-main">{fmtMon(pr.final, mon)}<small className="dd-tag">-{pr.pct}%</small></span></div>;
+                    return <div className="search-dd-price">{fmtMon(pr.final, mon)}</div>;
+                  })()}
                 </button>
               ))}
               <button className="search-dd-all" onClick={() => { doGlobalSearch(); setOpen(false); nav('search'); }}>Ver todos los resultados →</button>
