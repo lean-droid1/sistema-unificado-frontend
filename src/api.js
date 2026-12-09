@@ -243,6 +243,8 @@ export async function addProfeAlumno(id, data) { return f(`/api/profes/${id}/alu
 export async function delProfeAlumno(id, aid) { return f(`/api/profes/${id}/alumnos/${aid}`, { method: 'DELETE' }); }
 export async function ajusteProfe(id, data) { return f(`/api/profes/${id}/ajuste`, { method: 'POST', body: JSON.stringify(data) }); }
 export async function updatePedido(id, data) { return f(`/api/pedidos/${id}`, { method: 'PUT', body: JSON.stringify(data) }); }
+// Reserva de retiro: { accion: 'extender' (minutos, avisar) | 'sin_limite' | 'retirado' }
+export async function reservaPedido(id, data) { return f(`/api/pedidos/${id}/reserva`, { method: 'POST', body: JSON.stringify(data) }); }
 export async function validarConversion(id) { return f(`/api/pedidos/${id}/validar-conversion`, { method: 'POST' }); }
 export async function getProducto(id) { return f(`/api/productos/id/${id}`); }
 export async function archivarPedido(id) { return f(`/api/pedidos/${id}/archivar`, { method: 'POST' }); }

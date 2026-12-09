@@ -2120,3 +2120,28 @@ html.dark .min-cat.ok { background: rgba(34,197,94,0.14); }
 .retiro-head span { font-size: 12.5px; color: var(--text-muted); }
 .cart-line-retiro { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; color: var(--text-secondary); }
 .cat-retiro-chip { color: var(--primary); }
+
+/* ─── Reservas de retiro en el local ─── */
+.horario-grid { display: grid; gap: 6px; margin-top: 6px; }
+.horario-fila { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+.horario-fila > span:first-child { width: 82px; font-weight: 600; }
+.horario-franja { display: inline-flex; align-items: center; gap: 5px; }
+.horario-franja input { width: 104px; padding: 5px 6px; }
+.horario-franja em { font-style: normal; font-size: 12px; color: var(--text-muted); }
+.reserva-box { display: flex; gap: 10px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 12px; padding: 12px 14px; border: 1px solid var(--border); border-left: 3px solid var(--warning, #f59e0b); border-radius: var(--radius-sm); background: var(--bg-secondary); }
+.reserva-box > svg { flex-shrink: 0; margin-top: 2px; color: var(--warning, #f59e0b); }
+.reserva-box.urgente { border-left-color: var(--danger); }
+.reserva-box.urgente > svg { color: var(--danger); }
+.reserva-box.ok { border-left-color: var(--success); }
+.reserva-box.ok > svg { color: var(--success); }
+.reserva-box.vencida { border-left-color: var(--text-muted); opacity: .85; }
+.reserva-box.vencida > svg { color: var(--text-muted); }
+.reserva-info { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.reserva-info span { color: var(--text-secondary); }
+.reserva-info .reserva-aviso { color: var(--danger); font-weight: 600; }
+.reserva-acciones { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.reserva-chip { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 800; color: #fff; background: var(--warning, #f59e0b); white-space: nowrap; vertical-align: 1px; }
+.reserva-chip.urgente { background: var(--danger); }
+.reserva-chip.vencida { background: var(--text-muted); }
+.exito-reserva { display: flex; gap: 10px; align-items: flex-start; text-align: left; margin: 0 0 14px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--warning, #f59e0b); background: color-mix(in srgb, var(--warning, #f59e0b) 10%, transparent); font-size: 13px; line-height: 1.45; }
+.exito-reserva > svg { flex-shrink: 0; margin-top: 1px; color: var(--warning, #f59e0b); }

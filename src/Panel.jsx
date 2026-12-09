@@ -5028,6 +5028,8 @@ function AdminPedidos({ filtroTipo }) {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <div>
               <strong>{numOrden(p)}</strong> {p.is_test && <span style={{ background: 'var(--warning)', color: '#000', padding: '1px 6px', borderRadius: 4, fontSize: 10, fontWeight: 800 }}><FlaskConical size={15} style={{ verticalAlign: '-2px' }} /> TEST</span>}
+              {reservaViva(p) && <span className={`reserva-chip${p.reserva_vence_at && new Date(p.reserva_vence_at) - Date.now() < 30 * 60000 ? ' urgente' : ''}`} title={`Retiro en el local: vence el ${fmtVenceRes(p.reserva_vence_at)}`}><Clock size={11} /> {p.reserva_vence_at && new Date(p.reserva_vence_at) > Date.now() ? fmtResta(new Date(p.reserva_vence_at) - Date.now()) : 'vence ya'}</span>}
+              {p.reserva_estado === 'vencida' && <span className="reserva-chip vencida" title="No se retiró a tiempo: se canceló sola"><Clock size={11} /> Reserva vencida</span>}
               {p.es_reserva && <span style={{ background: 'var(--accent)', color: '#fff', padding: '1px 6px', borderRadius: 4, fontSize: 10, fontWeight: 800, marginLeft: 6 }}><Bookmark size={15} style={{ verticalAlign: '-2px' }} /> RESERVA</span>}
               {p.seccion_nombre && <span style={{ background: p.seccion_color || 'var(--primary)', color: '#fff', padding: '1px 8px', borderRadius: 4, fontSize: 10, fontWeight: 800, marginLeft: 6, textTransform: 'uppercase', letterSpacing: '0.03em' }}>{p.seccion_nombre}</span>}
               {p.moneda === 'USDT' && <span className="ped-usdt">USDT</span>}
@@ -5203,6 +5205,70 @@ function VisorProductoPanel() {
 }
 
 // ─── ORDER DETAIL MODAL (full: edit items, print, clone, WA, assign client) ───
+// ─── Reserva de retiro en el local: cuenta regresiva y acciones (en el detalle del pedido) ───
+const reservaViva = (o) => o && o.reserva_estado === 'activa' && !['cancelado', 'anulado', 'rechazado', 'entregado'].includes(String(o.estado || '').toLowerCase()) && !['pagado', 'senado'].includes(o.estado_pago);
+const fmtResta = (ms) => { const m = Math.max(0, Math.round(ms / 60000)); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
+const fmtVenceRes = (d) => d ? new Date(d).toLocaleString('es-AR', { weekday: 'short', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) + ' hs' : '';
+function ReservaRetiroBox({ o, setO, items }) {
+  const { toast } = useContext(Ctx);
+  const [ahora, setAhora] = useState(Date.now());
+  const [cambios, setCambios] = useState([]);
+  const [ocupado, setOcupado] = useState(false);
+  const viva = reservaViva(o);
+  useEffect(() => { if (!viva) return; const t = setInterval(() => setAhora(Date.now()), 30000); return () => clearInterval(t); }, [viva]);
+  // Se respeta el precio de la reserva; si el precio actual cambió 10% o más, se avisa para que decidas
+  useEffect(() => {
+    if (!viva || !items || !items.length) { setCambios([]); return; }
+    let vigente = true;
+    preciosParaCliente(items.map(i => i.producto_id).filter(Boolean), o.usuario_id).then(pr => {
+      if (!vigente) return;
+      setCambios(items.filter(i => pr[i.producto_id]).map(i => ({ nombre: i.nombre_producto, antes: Number(i.precio_unitario) || 0, ahora: Number(pr[i.producto_id].precio) || 0 }))
+        .filter(x => x.antes > 0 && Math.abs(x.ahora - x.antes) / x.antes >= 0.1));
+    });
+    return () => { vigente = false; };
+  }, [viva, items && items.length]);
+  if (!o.reserva_estado) return null;
+  const accion = async (a, extra = {}) => {
+    setOcupado(true);
+    try {
+      const r = await api.reservaPedido(o.id, { accion: a, ...extra });
+      setO(prev => ({ ...prev, ...r }));
+      toast(a === 'extender' ? 'Reserva extendida 1 hora' : a === 'sin_limite' ? 'La reserva ya no vence' : 'Marcado como retirado');
+    } catch (e) { toast(e.message, 'error'); }
+    setOcupado(false);
+  };
+  const vence = o.reserva_vence_at ? new Date(o.reserva_vence_at) : null;
+  const resta = vence ? vence.getTime() - ahora : 0;
+  const num = String(o.id).padStart(4, '0');
+  const msgWa = `Hola${o.usuario_nombre ? ' ' + String(o.usuario_nombre).split(' ')[0] : ''}! Tu pedido #${num} está listo para retirar en el local. Te lo guardamos hasta el ${fmtVenceRes(vence)}.`;
+  const est = String(o.estado || '').toLowerCase();
+  const [clase, titulo, detalle] = viva
+    ? [resta > 0 && resta < 30 * 60000 ? 'urgente' : '', 'Reserva para retirar en el local', resta > 0 ? `Vence el ${fmtVenceRes(vence)} · quedan ${fmtResta(resta)} de reloj` : 'Venció: se cancela sola en el próximo minuto']
+    : o.reserva_estado === 'vencida' ? ['vencida', 'Reserva vencida', 'No la retiraron a tiempo: se canceló sola y el stock volvió a la venta.']
+    : o.reserva_estado === 'sin_limite' ? ['', 'Reserva sin límite de tiempo', 'Le quitaste el vencimiento: queda guardada hasta que la retiren.']
+    : (o.reserva_estado === 'retirada' || est === 'entregado') ? ['ok', 'Reserva retirada', 'El cliente ya retiró el pedido.']
+    : ['pagado', 'senado'].includes(o.estado_pago) ? ['ok', 'Reserva pagada', 'Como está paga, ya no vence.']
+    : ['vencida', 'Reserva cancelada', 'El pedido se canceló.'];
+  return (
+    <div className={`reserva-box ${clase}`}>
+      <Clock size={18} />
+      <div className="reserva-info">
+        <b>{titulo}</b>
+        <span>{detalle}</span>
+        {viva && cambios.length > 0 && <span className="reserva-aviso">El precio cambió desde la reserva: {cambios.map(c => `${c.nombre} ${fmtARS(c.antes)} → ${fmtARS(c.ahora)}`).join(' · ')}. Se respeta el de la reserva, salvo que decidas otra cosa.</span>}
+      </div>
+      {viva && (
+        <div className="reserva-acciones">
+          <button className="btn btn-outline btn-sm" disabled={ocupado} onClick={() => accion('extender', { minutos: 60, avisar: true })} title="Suma 1 hora de atención y le avisa por mail">+1 hora</button>
+          <button className="btn btn-outline btn-sm" disabled={ocupado} onClick={() => accion('sin_limite')} title="La reserva deja de vencer">Quitar límite</button>
+          {o.usuario_telefono && <button className="btn btn-outline btn-sm" onClick={() => window.open(waLink(o.usuario_telefono, msgWa), '_blank')}>Avisar por WhatsApp</button>}
+          <button className="btn btn-primary btn-sm" disabled={ocupado} onClick={() => accion('retirado')}>Retirado</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function OrderDetailModal({ order: initOrder, onClose }) {
   const { toast, listas, getPrice, userLista, openWA, config, design } = useContext(Ctx);
   const [o, setO] = useState(initOrder);
@@ -5510,6 +5576,7 @@ function OrderDetailModal({ order: initOrder, onClose }) {
             </div>
           </div>
 
+          <ReservaRetiroBox o={o} setO={setO} items={items} />
           {o.pedido_vinculado && o.vinculado_moneda && (
             <div className="ped-vinc-box"><Link2 size={16} /><span>Misma compra que el pedido <strong>#{String(o.pedido_vinculado).padStart(4, '0')}</strong>, que va <strong>en {o.vinculado_moneda === 'USDT' ? 'USDT' : 'pesos'}</strong> ({fmtPedido(o.vinculado_total, { moneda: o.vinculado_moneda })}). Cada uno se cobra por separado{enUsdt ? '; este es el de USDT' : '; este es el de pesos'}.</span></div>
           )}
@@ -7872,6 +7939,60 @@ function AdminEnviosCustom() {
 
 // ─── ADMIN: Configuración completa (restored from v2) ───
 // ─── Section-level stock + envio config ───
+// ─── Reservas de retiro en el local + horario de atención (el tiempo de la reserva corre solo en horario) ───
+const DIAS_SEMANA = [['1', 'Lunes'], ['2', 'Martes'], ['3', 'Miércoles'], ['4', 'Jueves'], ['5', 'Viernes'], ['6', 'Sábado'], ['0', 'Domingo']];
+const hoyAR = () => new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
+function ReservasLocalConfig({ c, setC }) {
+  const { toast } = useContext(Ctx);
+  let horario = {};
+  try { horario = JSON.parse(c.horario_local || '{}') || {}; } catch { horario = {}; }
+  const franja = (d, i, k) => ((horario[d] || [])[i] || [])[k] || '';
+  const setFranja = (d, i, k, v) => {
+    const h = { ...horario };
+    const fr = [0, 1].map(j => [franja(d, j, 0), franja(d, j, 1)]);
+    fr[i][k] = v;
+    h[d] = fr;
+    setC({ ...c, horario_local: JSON.stringify(h) });
+  };
+  const guardar = async () => {
+    // Solo se guardan las franjas completas (desde y hasta)
+    const limpio = {};
+    DIAS_SEMANA.forEach(([d]) => { limpio[d] = (horario[d] || []).filter(f => f && f[0] && f[1] && f[0] < f[1]); });
+    const datos = { reserva_activa: c.reserva_activa === 'false' ? 'false' : 'true', reserva_horas: String(c.reserva_horas || '2'), reserva_max_activas: String(c.reserva_max_activas ?? '2'), horario_local: JSON.stringify(limpio), local_cerrado_fecha: c.local_cerrado_fecha || '' };
+    try { await api.updateConfig(datos); setC({ ...c, ...datos }); toast('Horario y reservas guardados'); } catch (e) { toast(e.message, 'error'); }
+  };
+  const cerradoHoy = c.local_cerrado_fecha === hoyAR();
+  return (
+    <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+      <h4 style={{ marginBottom: 8 }}><Clock size={15} style={{ verticalAlign: '-2px' }} /> Reservas de retiro en el local</h4>
+      <p style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 12 }}>Los pedidos de retiro con productos "solo retiro" quedan reservados por un tiempo que corre solo en tu horario de atención. Si el cliente no lo retira ni lo paga a tiempo, el pedido se cancela solo, el stock vuelve a la venta y le llega un mail.</p>
+      <label className="rp-manual" style={{ marginTop: 0, marginBottom: 12 }}><input type="checkbox" checked={c.reserva_activa !== 'false'} onChange={e => setC({ ...c, reserva_activa: e.target.checked ? 'true' : 'false' })} /> Reservar con tiempo límite</label>
+      <div className="form-row">
+        <div className="form-group"><label className="form-label">Horas para retirar (de atención)</label><input type="number" min="0.5" max="72" step="0.5" value={c.reserva_horas || '2'} onChange={e => setC({ ...c, reserva_horas: e.target.value })} /></div>
+        <div className="form-group"><label className="form-label">Máximo de reservas activas por cliente</label><input type="number" min="0" max="20" value={c.reserva_max_activas ?? '2'} onChange={e => setC({ ...c, reserva_max_activas: e.target.value })} /><small className="form-hint">0 = sin límite</small></div>
+      </div>
+      <div className="form-label" style={{ marginTop: 4 }}>Horario de atención</div>
+      <div className="horario-grid">
+        {DIAS_SEMANA.map(([d, nombre]) => (
+          <div key={d} className="horario-fila">
+            <span>{nombre}</span>
+            {[0, 1].map(i => (
+              <span key={i} className="horario-franja">
+                <input type="time" value={franja(d, i, 0)} onChange={e => setFranja(d, i, 0, e.target.value)} aria-label={`${nombre} desde`} />
+                <em>a</em>
+                <input type="time" value={franja(d, i, 1)} onChange={e => setFranja(d, i, 1, e.target.value)} aria-label={`${nombre} hasta`} />
+              </span>
+            ))}
+          </div>
+        ))}
+      </div>
+      <small className="form-hint" style={{ display: 'block', margin: '6px 0 10px' }}>Dejá vacío el día que no abrís. La segunda franja es para horario cortado (ej. 9 a 13 y 16 a 20). Sin horario cargado, el tiempo corre de corrido.</small>
+      <label className="rp-manual" style={{ marginTop: 0 }}><input type="checkbox" checked={cerradoHoy} onChange={e => setC({ ...c, local_cerrado_fecha: e.target.checked ? hoyAR() : '' })} /> Hoy el local está cerrado (feriado): hoy no corre el tiempo de las reservas</label>
+      <div style={{ marginTop: 12 }}><button className="btn btn-primary btn-sm" onClick={guardar}>Guardar horario y reservas</button></div>
+    </div>
+  );
+}
+
 function AdminConfig() {
   const { toast, config, setConfig, listas } = useContext(Ctx);
   const [c, setC] = useState({ ...config });
@@ -7923,6 +8044,7 @@ function AdminConfig() {
       </div>
 
       {/* Mantenimiento */}
+      <ReservasLocalConfig c={c} setC={setC} />
       <div className="card" style={{ padding: 16 }}>
         <h4 style={{ marginBottom: 8 }}><Wrench size={15} style={{ verticalAlign: '-2px' }} /> Modo mantenimiento</h4>
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}><input type="checkbox" checked={m.activo} onChange={e => setM({ ...m, activo: e.target.checked })} /> Activar mantenimiento</label>

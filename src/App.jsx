@@ -3779,6 +3779,8 @@ function useEncuestaGoogle(exito, config) {
   }, []);
 }
 
+// Hora límite de una reserva de retiro, en hora argentina (ej. "jueves 10/12, 10:50 hs")
+const fmtVenceTienda = (d) => d ? new Date(d).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', weekday: 'long', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) + ' hs' : '';
 function PedidoExitoModal({ exito, config, onClose }) {
   useEncuestaGoogle(exito, config);
   const nums = exito.nums || [];
@@ -3811,6 +3813,9 @@ function PedidoExitoModal({ exito, config, onClose }) {
               </div>
             ) : <div style={{ fontSize: 15, fontWeight: 700, marginTop: 4 }}>Total: {totalTxt}</div>}
           </div>
+          {peds.filter(p => p.reserva_vence_at).map(p => (
+            <div key={`r${p.id}`} className="exito-reserva"><Clock size={18} /><span><b>Retiralo en el local antes del {fmtVenceTienda(p.reserva_vence_at)}</b>{peds.length > 1 ? ` (pedido #${String(p.id).padStart(4, '0')})` : ''}. Si no pasás, el pedido se cancela solo y los productos vuelven a la venta.</span></div>
+          ))}
           <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: '0 0 16px', lineHeight: 1.5 }}>Enviános el pedido por WhatsApp y coordinamos el pago y la entrega al toque.</p>
           {waUrl ? <a className="btn btn-success" href={waUrl} target="_blank" rel="noopener noreferrer" style={{ width: '100%', padding: 14, fontSize: 15, fontWeight: 800, marginBottom: 10, display: 'block' }}>Enviar pedido por WhatsApp</a> : null}
           <button className="btn btn-outline" onClick={onClose} style={{ width: '100%', padding: 12 }}>Volver a la tienda</button>
@@ -3930,6 +3935,9 @@ function CartPage() {
   const esRetiroItem = (i) => !!(retiroDe && retiroDe(i));
   const hayRetiro = allItems.some(esRetiroItem);
   const todoRetiro = allItems.length > 0 && allItems.every(esRetiroItem);
+  // Reserva: al confirmar, los productos de retiro se guardan X horas de atención del local
+  const horasReserva = parseFloat(String(config.reserva_horas || '2').replace(',', '.')) || 2;
+  const textoReserva = hayRetiro && config.reserva_activa !== 'false' ? `Al confirmar te los guardamos ${String(horasReserva).replace('.', ',')} ${horasReserva === 1 ? 'hora' : 'horas'} (en horario del local) para que pases a retirarlos.` : '';
   useEffect(() => { if (todoRetiro && entregaTipo === 'envio') setEntregaTipo('retiro'); }, [todoRetiro, entregaTipo]);
 
   if (!allItems.length) {
@@ -4020,7 +4028,7 @@ function CartPage() {
       try { localStorage.removeItem('gm_cupon_pend'); } catch {}
       setShowCheckout(false); setUsarSaldo(false);
       if (user) api.getProfeMi().then(setMiProfe).catch(() => {});
-      setExito({ nums: (r?.pedidos || []).map(p => p.id).filter(Boolean), pedidos: (r?.pedidos || []).filter(p => p && p.id).map(p => ({ id: p.id, moneda: p.moneda, total: p.total })), total: tot.total, total_usdt: tot.total_usdt, contacto: dc.contacto || {},
+      setExito({ nums: (r?.pedidos || []).map(p => p.id).filter(Boolean), pedidos: (r?.pedidos || []).filter(p => p && p.id).map(p => ({ id: p.id, moneda: p.moneda, total: p.total, reserva_vence_at: p.reserva_estado === 'activa' ? p.reserva_vence_at : null })), total: tot.total, total_usdt: tot.total_usdt, contacto: dc.contacto || {},
         // Para la encuesta de Reseñas de Clientes en Google
         email: (dc.contacto && dc.contacto.email) || user?.email || '', entrega: entregaTipo, test: !!testMode,
         mayorista: seccionesConItems.some(sec => sec.requiere_aprobacion),
@@ -4083,7 +4091,8 @@ function CartPage() {
         <button role="tab" aria-selected={entregaTipo === 'retiro'} className={entregaTipo === 'retiro' ? 'sel' : ''} onClick={() => setEntregaTipo('retiro')}><Store size={16} /> Retiro en el local</button>
         <button role="tab" aria-selected={entregaTipo === 'envio'} className={entregaTipo === 'envio' ? 'sel' : ''} onClick={() => setEntregaTipo('envio')} disabled={todoRetiro} title={todoRetiro ? 'Los productos de tu carrito no se envían: son solo para retiro en el local' : undefined}><Truck size={16} /> Envío a domicilio</button>
       </div>
-      {todoRetiro && <div className="retiro-nota"><Store size={15} /><span>Los productos de tu carrito <b>no se envían</b>: son solo para retiro en el local.</span></div>}
+      {todoRetiro && <div className="retiro-nota"><Store size={15} /><span>Los productos de tu carrito <b>no se envían</b>: son solo para retiro en el local.{textoReserva ? ` ${textoReserva}` : ''}</span></div>}
+      {!todoRetiro && hayRetiro && entregaTipo === 'retiro' && textoReserva && <div className="retiro-nota"><Clock size={15} /><span>{textoReserva}</span></div>}
       {!todoRetiro && hayRetiro && entregaTipo === 'envio' && <div className="retiro-nota"><Store size={15} /><span>Algunos productos son <b>solo para retiro en el local</b>: no se envían y van en un pedido aparte.</span></div>}
       {entregaTipo === 'envio' && (
         <div className="cp-box">
@@ -4198,7 +4207,7 @@ function CartPage() {
             {s && s.subtotal_usdt > 0 && <div className="cart-sec-sub"><span>Subtotal USDT {sec.nombre}</span><span>{fmtMon(s.subtotal_usdt, 'USDT')}</span></div>}
             {itemsRetiro.length > 0 && (
               <div className="retiro-bloque">
-                <div className="retiro-head"><Store size={16} /><div><b>Retiro en el local</b><span>{itemsEnvio.length ? 'Estos productos no se envían: van en un pedido aparte para retirar en el local.' : 'Estos productos no se envían: los retirás en el local.'}</span></div></div>
+                <div className="retiro-head"><Store size={16} /><div><b>Retiro en el local</b><span>{itemsEnvio.length ? 'Estos productos no se envían: van en un pedido aparte para retirar en el local.' : 'Estos productos no se envían: los retirás en el local.'}{textoReserva ? ` ${textoReserva}` : ''}</span></div></div>
                 {itemsRetiro.map(i => lineaCarrito(i, true))}
                 <div className="cart-sec-sub"><span>Total retiro en el local</span><span>{sR ? fmtARS(sR.total) : '…'}</span></div>
               </div>
