@@ -3047,6 +3047,14 @@ function AdminCategorias() {
   const [linkCat, setLinkCat] = useState(null); // categoría cuyo link se está compartiendo
   const [minEdit, setMinEdit] = useState(null); // {nombre, min, unidad} → compra mínima en unidades, combinando productos de la categoría
   const [reglaEdit, setReglaEdit] = useState(null); // regla de precio: efectivo / transferencia desde el costo
+  const [retiroEdit, setRetiroEdit] = useState(null); // solo retiro en el local: { nombre, activo, texto }
+  const guardarRetiro = async () => {
+    try {
+      await api.guardarSoloRetiroCategoria(retiroEdit);
+      toast(retiroEdit.activo ? `"${retiroEdit.nombre}": solo retiro en el local` : `"${retiroEdit.nombre}": se puede enviar`);
+      setRetiroEdit(null); load();
+    } catch (e) { toast(e.message, 'error'); }
+  };
   const [guardandoRegla, setGuardandoRegla] = useState(false);
   const guardarRegla = async (activa) => {
     setGuardandoRegla(true);
@@ -3174,12 +3182,14 @@ function AdminCategorias() {
             <span style={{ fontSize: 12, color: 'var(--text-muted)', marginLeft: 8 }}>{c.cantidad} producto{c.cantidad !== 1 ? 's' : ''}</span>
             {c.min_unidades > 1 && <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--primary)', background: 'var(--primary-light)', borderRadius: 999, padding: '2px 8px', marginLeft: 8, whiteSpace: 'nowrap' }}>Mín. {c.min_unidades} {c.min_unidad || 'unidades'}</span>}
             {c.precio_regla?.activa && <span className="cat-regla-chip" title={textoRegla(c.precio_regla)}>EFT +{c.precio_regla.margen_efectivo}% · TRANSF +{c.precio_regla.recargo_transf}%</span>}
+            {c.solo_retiro && <span className="cat-regla-chip cat-retiro-chip" title={c.solo_retiro_texto || 'No se envía'}>Solo retiro</span>}
           </div>
           <button onClick={() => toggleVisible(c.nombre)} title={c.visible ? 'Ocultar' : 'Mostrar'} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 16 }}>{c.visible ? <Eye size={16} /> : <EyeOff size={16} />}</button>
           <button className="btn btn-outline btn-sm" onClick={() => setSeoEdit({ nombre: c.nombre, titulo: c.titulo || '', descripcion: c.descripcion || '' })} title="Título y texto de la página de esta categoría (Google)"><Globe size={14} style={{ verticalAlign: '-2px' }} /> Google</button>
           <button className="btn btn-outline btn-sm" onClick={() => setLinkCat(c)} title="Link de esta categoría para WhatsApp y redes"><Share2 size={14} style={{ verticalAlign: '-2px' }} /> Compartir</button>
           <button className="btn btn-outline btn-sm" onClick={() => setMinEdit({ nombre: c.nombre, min: c.min_unidades > 1 ? String(c.min_unidades) : '', unidad: c.min_unidad || '', tenia: c.min_unidades > 1 })} title="Compra mínima de esta categoría, combinando productos"><Layers size={14} style={{ verticalAlign: '-2px' }} /> Mínimo</button>
           <button className="btn btn-outline btn-sm" onClick={() => setReglaEdit({ nombre: c.nombre, ...(c.precio_regla || {}), tenia: !!c.precio_regla?.activa, ejemplo: '20000' })} title="Precio en efectivo y por transferencia calculados desde el costo"><DollarSign size={14} style={{ verticalAlign: '-2px' }} /> Precios</button>
+          <button className="btn btn-outline btn-sm" onClick={() => setRetiroEdit({ nombre: c.nombre, activo: !!c.solo_retiro, texto: c.solo_retiro_texto || '' })} title="Elegir si esta categoría se envía o es solo para retiro en el local"><Store size={14} style={{ verticalAlign: '-2px' }} /> Retiro</button>
           <button className="btn btn-outline btn-sm" onClick={() => setRenaming({ nombre: c.nombre, nuevo: c.nombre })}>Renombrar</button>
           <button className="btn btn-outline btn-sm" onClick={() => setMerging({ desde: c.nombre, hasta: '' })}>Fusionar</button>
           <button className="btn btn-danger btn-sm" onClick={() => doDelete(c.nombre)}><Trash2 size={15} style={{ verticalAlign: '-2px' }} /></button>
@@ -3236,6 +3246,26 @@ function AdminCategorias() {
           </div>
         );
       })()}
+      {retiroEdit && (
+        <div className="modal-overlay" onClick={() => setRetiroEdit(null)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 520 }}>
+            <div className="modal-header"><span className="modal-title">Entrega de "{retiroEdit.nombre}"</span><button className="modal-close" onClick={() => setRetiroEdit(null)}><X size={16} /></button></div>
+            <div className="modal-body">
+              <label className="rp-manual" style={{ marginTop: 0 }}><input type="checkbox" checked={retiroEdit.activo} onChange={e => setRetiroEdit({ ...retiroEdit, activo: e.target.checked })} /> <b>Solo retiro en el local</b> (no se envía)</label>
+              <p style={{ fontSize: 13, color: 'var(--text-muted)', margin: '8px 0 14px' }}>Los productos de esta categoría muestran "Solo retiro en el local". Si el cliente los compra junto con productos que sí se envían, van en un pedido aparte de retiro y nunca se les cobra ni ofrece envío.</p>
+              <div className="form-group">
+                <label className="form-label">Texto para el cliente</label>
+                <textarea rows={3} maxLength={300} value={retiroEdit.texto} onChange={e => setRetiroEdit({ ...retiroEdit, texto: e.target.value })} placeholder="Este producto no se envía por paquetería: es solo para retiro en el local." disabled={!retiroEdit.activo} />
+                <small className="form-hint">Se muestra en la ficha del producto y al agregarlo al carrito. Vacío = texto de arriba.</small>
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-outline" onClick={() => setRetiroEdit(null)}>Cancelar</button>
+              <button className="btn btn-primary" onClick={guardarRetiro}>Guardar</button>
+            </div>
+          </div>
+        </div>
+      )}
       {reglaEdit && (() => {
         const ej = preciosDesdeCosto(Number(reglaEdit.ejemplo) || 0, reglaEdit);
         const setR = (k, v) => setReglaEdit({ ...reglaEdit, [k]: v });

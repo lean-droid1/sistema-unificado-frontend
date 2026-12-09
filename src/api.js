@@ -263,6 +263,9 @@ export async function deleteCupon(id) { return f(`/api/cupones/${id}`, { method:
 
 export async function getPromociones() { return f('/api/promociones'); }
 export async function getPromocionesActivas() { return f('/api/promociones/activas'); }
+// Categorías que no se envían (solo retiro en el local): [{ categoria, texto }]
+export async function getCategoriasRetiro() { return f('/api/categorias-retiro'); }
+export async function guardarSoloRetiroCategoria(data) { return f('/api/categorias/solo-retiro', { method: 'POST', body: JSON.stringify(data) }); }
 export async function createPromocion(p) { return f('/api/promociones', { method: 'POST', body: JSON.stringify(p) }); }
 export async function updatePromocion(id,p) { return f(`/api/promociones/${id}`, { method: 'PUT', body: JSON.stringify(p) }); }
 export async function deletePromocion(id) { return f(`/api/promociones/${id}`, { method: 'DELETE' }); }

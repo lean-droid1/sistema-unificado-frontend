@@ -709,6 +709,10 @@ export default function App() {
   const [notifyProduct, setNotifyProduct] = useState(null);
   const [promosGlobal, setPromosGlobal] = useState([]);
   useEffect(() => { api.getPromocionesActivas().then(pr => setPromosGlobal(Array.isArray(pr) ? pr : [])).catch(() => {}); }, []);
+  // Categorías que no se envían: { categoría normalizada: texto para el cliente }
+  const [catsRetiro, setCatsRetiro] = useState({});
+  useEffect(() => { api.getCategoriasRetiro().then(l => { const m = {}; (Array.isArray(l) ? l : []).forEach(c => { m[claveCatF(c.categoria)] = c.texto; }); setCatsRetiro(m); }).catch(() => {}); }, []);
+  const retiroDe = (prod) => (prod && !prod.es_digital && catsRetiro[claveCatF(prod.categoria)]) || '';
   const [menuItems, setMenuItems] = useState([]);
   const [redesSociales, setRedesSociales] = useState([]);
   const [badges, setBadges] = useState([]);
@@ -1209,7 +1213,7 @@ export default function App() {
       }
       return { ...prev, [realSec]: items };
     });
-    if (!opts.silencioso) setAvisoCarrito({ n: Date.now(), secId: realSec, nombre: (product.nombre || product.modelo || '') + (varLabel ? ` · ${varLabel}` : ''), imagen: (variante && variante.imagen) || product.imagen || '' });
+    if (!opts.silencioso) setAvisoCarrito({ n: Date.now(), secId: realSec, nombre: (product.nombre || product.modelo || '') + (varLabel ? ` · ${varLabel}` : ''), imagen: (variante && variante.imagen) || product.imagen || '', retiro: retiroDe(product) });
     trackEvent('add_to_cart', 'AddToCart', { value: (precio || product.precio_base) * qty, currency: 'ARS', content_name: product.nombre || product.modelo });
   };
   const removeFromCart = (secId, productId, varId = null) => {
@@ -1323,7 +1327,7 @@ export default function App() {
     precioLista, precioEfectivo, ajusteCliente, precioFinalCliente,
     testMode, setTestMode: (v) => { setTestMode(v); localStorage.setItem('gm_test', v); },
     globalSearch, setGlobalSearch, globalResults, setGlobalResults, doGlobalSearch,
-    notifyProduct, setNotifyProduct, promos: promosGlobal
+    notifyProduct, setNotifyProduct, promos: promosGlobal, retiroDe, catsRetiro
   };
 
   if (loading) return <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: 'calc(var(--app-vh, 1vh) * 100)' }}><div className="spinner" /></div>;
@@ -2237,6 +2241,8 @@ function InfoPage() {
 // TARJETA DE PRODUCTO — una sola para toda la tienda (inicio, tiendas, búsqueda, favoritos, relacionados)
 // Precio con las mismas reglas que el carrito: lista del cliente → oferta → promo / revendedor.
 // ═══════════════════════════════════════════════════════════
+// Categorías "solo retiro en el local": nombre normalizado como en el servidor
+const claveCatF = (c) => String(c || '').trim().replace(/\s+/g, ' ').toLowerCase();
 // Precio en efectivo propio del producto (regla de precio de su categoría). Solo si es menor que el que paga por transferencia.
 const eftDe = (p, final) => { const e = Number(p?.precio_eft) || 0; return !p?.es_preventa && !p?.usa_variantes && e > 0 && e < Number(final) ? e : 0; };
 const pctEft = (eft, final) => final > 0 ? Math.round((1 - eft / final) * 100) : 0;
@@ -2448,13 +2454,14 @@ function TarjetaProducto({ p, secId, usd }) {
   const imgRef = useRef(null);
   const sid = p.seccion_id || secId;
   const pr = precioTarjeta(p, ctx, sid);
+  const soloRetiro = !!ctx.retiroDe?.(p); // categoría que no se envía
   const stock = Number(p.stock) || 0;
   const sinStock = stock <= 0;
   const secT = (ctx.secciones || []).find(x => String(x.id) === String(sid));
   const puedeComprar = !sinStock || p.permitir_sin_stock || p.es_digital || p.usa_variantes || secT?.ignorar_stock || secT?.permitir_sin_stock;
   const agotado = sinStock && !puedeComprar && !p.es_preventa;
   const umbral = Number(config?.[`envio_gratis_desde_${sid}`]) || 0;
-  const envioGratis = !p.es_digital && !p.excluir_envio_gratis && (p.envio_gratis || (umbral > 0 && pr.final >= umbral));
+  const envioGratis = !soloRetiro && !p.es_digital && !p.excluir_envio_gratis && (p.envio_gratis || (umbral > 0 && pr.final >= umbral));
   const esNuevo = p.created_at && (Date.now() - new Date(p.created_at).getTime()) < 15 * 86400000;
   const linea = (!p.usa_variantes && !p.es_preventa) ? ((cart && cart[sid]) || []).find(i => i.id === p.id && !i.variante_id && !i._preventa) : null;
   const fmtP = (v) => (p.moneda && p.moneda !== 'ARS') ? fmtMon(v, p.moneda) : fmtARS(v);
@@ -2483,6 +2490,7 @@ function TarjetaProducto({ p, secId, usd }) {
           {pr.pct > 0 && <span className="pbadge pbadge-discount">{pr.pct}% OFF</span>}
           {p.es_preventa && <span className="pbadge pbadge-preventa">Preventa</span>}
           {envioGratis && <span className="pbadge pbadge-envio"><Truck size={10} strokeWidth={2.5} /> Gratis</span>}
+          {soloRetiro && <span className="pbadge pbadge-retiro" title="No se envía: solo retiro en el local"><Store size={10} strokeWidth={2.5} /> Solo en el local</span>}
           {esNuevo && !pr.pct && !p.es_preventa && <span className="pbadge pbadge-nuevo">Nuevo</span>}
         </div>
         {agotado && <div className="sin-stock-overlay">SIN STOCK</div>}
@@ -2672,7 +2680,9 @@ function AvisoCarrito() {
         <div className="ac-txt"><b><Check size={14} /> Agregado al carrito</b><span>{avisoCarrito.nombre}</span></div>
         <button type="button" className="ac-x" onClick={() => setAvisoCarrito(null)} aria-label="Cerrar"><X size={16} /></button>
       </div>
-      <BarraEnvioGratis items={cart[avisoCarrito.secId] || []} secId={avisoCarrito.secId} nombreTienda={sec?.nombre} />
+      {avisoCarrito.retiro
+        ? <div className="ac-retiro"><Store size={15} /><span><b>Solo retiro en el local.</b> {avisoCarrito.retiro}</span></div>
+        : <BarraEnvioGratis items={cart[avisoCarrito.secId] || []} secId={avisoCarrito.secId} nombreTienda={sec?.nombre} />}
       <button type="button" className="btn btn-primary ac-btn" onClick={() => { setAvisoCarrito(null); setCarritoAbierto(true); }}>Ver carrito</button>
     </div>, document.body);
 }
@@ -3811,7 +3821,7 @@ function PedidoExitoModal({ exito, config, onClose }) {
 }
 
 function CartPage() {
-  const { secciones, user, nav, toast, cart, setCart, removeFromCart, updateCartQty, clearCart, testMode, config } = useContext(Ctx);
+  const { secciones, user, nav, toast, cart, setCart, removeFromCart, updateCartQty, clearCart, testMode, config, retiroDe } = useContext(Ctx);
   // Cupón que llegó por link (?cupon=X): queda cargado solo
   const cuponPend = useMemo(() => { try { return localStorage.getItem('gm_cupon_pend') || ''; } catch { return ''; } }, []);
   const [cuponInput, setCuponInput] = useState(cuponPend);
@@ -3916,6 +3926,11 @@ function CartPage() {
   useEffect(() => {
     if (seccionesConItems.length > 0) api.getMetodosPago(seccionesConItems[0].id).then(setMetodos).catch(() => {});
   }, [seccionesConItems.length]);
+  // Productos de categorías que no se envían (solo retiro en el local)
+  const esRetiroItem = (i) => !!(retiroDe && retiroDe(i));
+  const hayRetiro = allItems.some(esRetiroItem);
+  const todoRetiro = allItems.length > 0 && allItems.every(esRetiroItem);
+  useEffect(() => { if (todoRetiro && entregaTipo === 'envio') setEntregaTipo('retiro'); }, [todoRetiro, entregaTipo]);
 
   if (!allItems.length) {
     return (
@@ -3934,8 +3949,10 @@ function CartPage() {
   const sinSesion = new Map();
   if (!user) for (const a of (cot?.avisos || [])) if (a.tipo === 'requiere_acceso') sinSesion.set(lineKey(a.producto_id, a.variante_id), a);
   const faltaIngresar = sinSesion.size > 0;
-  const srvSec = (secId) => cot?.secciones?.find(s => String(s.seccion_id) === String(secId));
-  const srvItem = (secId, it) => srvSec(secId)?.items.find(x => x.producto_id === it.id && (x.variante_id || null) === (it.variante_id || null));
+  // Cada tienda puede venir en dos grupos: lo que se envía y lo que es solo retiro en el local (pedido aparte)
+  const srvSec = (secId) => cot?.secciones?.find(s => String(s.seccion_id) === String(secId) && !s.solo_retiro);
+  const srvSecR = (secId) => cot?.secciones?.find(s => String(s.seccion_id) === String(secId) && s.solo_retiro);
+  const srvItem = (secId, it) => [srvSec(secId), srvSecR(secId)].flatMap(g => g ? g.items : []).find(x => x.producto_id === it.id && (x.variante_id || null) === (it.variante_id || null));
   const totales = cot?.totales || { subtotal: 0, envio: 0, descuento: 0, total: 0, total_usdt: 0 };
   const necesitaCp = entregaTipo === 'envio' && (cot?.secciones || []).some(s => s.requiere_envio && s.envio.opciones.length > 0) && !cp;
   const errores = cot?.errores || [];
@@ -4064,8 +4081,10 @@ function CartPage() {
       {/* ¿Cómo lo recibís? */}
       <div className="entrega-switch" role="tablist">
         <button role="tab" aria-selected={entregaTipo === 'retiro'} className={entregaTipo === 'retiro' ? 'sel' : ''} onClick={() => setEntregaTipo('retiro')}><Store size={16} /> Retiro en el local</button>
-        <button role="tab" aria-selected={entregaTipo === 'envio'} className={entregaTipo === 'envio' ? 'sel' : ''} onClick={() => setEntregaTipo('envio')}><Truck size={16} /> Envío a domicilio</button>
+        <button role="tab" aria-selected={entregaTipo === 'envio'} className={entregaTipo === 'envio' ? 'sel' : ''} onClick={() => setEntregaTipo('envio')} disabled={todoRetiro} title={todoRetiro ? 'Los productos de tu carrito no se envían: son solo para retiro en el local' : undefined}><Truck size={16} /> Envío a domicilio</button>
       </div>
+      {todoRetiro && <div className="retiro-nota"><Store size={15} /><span>Los productos de tu carrito <b>no se envían</b>: son solo para retiro en el local.</span></div>}
+      {!todoRetiro && hayRetiro && entregaTipo === 'envio' && <div className="retiro-nota"><Store size={15} /><span>Algunos productos son <b>solo para retiro en el local</b>: no se envían y van en un pedido aparte.</span></div>}
       {entregaTipo === 'envio' && (
         <div className="cp-box">
           <label htmlFor="cart-cp"><MapPin size={15} /> ¿Dónde lo recibís?</label>
@@ -4079,6 +4098,10 @@ function CartPage() {
 
       {seccionesConItems.map(sec => {
         const secItems = allItems.filter(i => i.seccion_id === sec.id);
+        const conEnvioAparte = (i) => entregaTipo === 'envio' && esRetiroItem(i);
+        const itemsEnvio = secItems.filter(i => !conEnvioAparte(i));
+        const itemsRetiro = secItems.filter(conEnvioAparte);
+        const sR = srvSecR(sec.id);
         const s = srvSec(sec.id);
         const secSubtotal = s ? s.subtotal : 0;
         const gratisDesde = s ? s.envio.umbral : (Number(config[`envio_gratis_desde_${sec.id}`]) || 0);
@@ -4090,6 +4113,32 @@ function CartPage() {
         const pct = Math.min(100, (secSubtotal / tope) * 100);
         const llegoMin = minEnvio <= 0 || secSubtotal >= minEnvio;
         const llegoGratis = !!s?.envio.gratis_seccion || (gratis > 0 && secSubtotal >= gratis);
+        const lineaCarrito = (i, retiro) => {
+              const si = srvItem(sec.id, i);
+              const pu = si ? si.precio_unitario : puItem(i);
+              const mon = si ? si.moneda : monedaItem(i);
+              const base = si ? si.precio_base : Number(i.precio_base) || 0;
+              const nd = sinSesion.get(lineKey(i.id, i.variante_id));
+              return (
+                <div key={lineKey(i.id, i.variante_id)} className={`cart-line${nd ? ' no-disp' : ''}`}>
+                  {i.imagen ? <img src={imgOpt(i.imagen, 160)} alt="" className="cart-line-img" /> : <div className="cart-line-img ph"><Smartphone size={20} /></div>}
+                  <div className="cart-line-info">
+                    <div className="cart-line-name">{i.nombre || i.modelo}</div>
+                    {i.variante_label && <div className="cart-line-var">{i.variante_label}</div>}
+                    {retiro && <div className="cart-line-retiro"><Store size={12} /> Sin envío · solo retiro en el local</div>}
+                    {nd ? <div className="cart-line-nd"><AlertCircle size={13} /> Ingresá con tu cuenta mayorista para comprarlo</div>
+                      : <div className="cart-line-pu">{mon === 'ARS' && base > pu ? <><s>{fmtARS(base)}</s> <b>{fmtARS(pu)}</b></> : fmtMon(pu, mon)} c/u</div>}
+                  </div>
+                  <div className="qty-ctl">
+                    <button onClick={() => updateCartQty(sec.id, i.id, i.qty - 1, i.variante_id)} aria-label="Restar uno">−</button>
+                    <input type="number" min="1" value={i.qty} onChange={e => { const v = parseInt(e.target.value) || 1; updateCartQty(sec.id, i.id, Math.max(1, v), i.variante_id); }} aria-label="Cantidad" />
+                    <button onClick={() => updateCartQty(sec.id, i.id, i.qty + 1, i.variante_id)} aria-label="Sumar uno">+</button>
+                  </div>
+                  <span className="cart-line-total">{nd ? '—' : si ? fmtMon(pu * i.qty, mon) : '…'}</span>
+                  <button onClick={() => removeFromCart(sec.id, i.id, i.variante_id)} className="cart-line-del" aria-label="Quitar del carrito"><Trash2 size={15} /></button>
+                </div>
+              );
+        };
         return (
           <section key={sec.id} className="cart-sec">
             <h3 className="cart-sec-t">{sec.nombre} <span>{secItems.length} {secItems.length === 1 ? 'producto' : 'productos'}</span></h3>
@@ -4122,31 +4171,7 @@ function CartPage() {
               <div className="meta-msg" style={{ margin: '0 0 10px' }}>Este carrito tiene un producto que no entra en el envío gratis: el envío se cobra.</div>
             )}
 
-            {secItems.map(i => {
-              const si = srvItem(sec.id, i);
-              const pu = si ? si.precio_unitario : puItem(i);
-              const mon = si ? si.moneda : monedaItem(i);
-              const base = si ? si.precio_base : Number(i.precio_base) || 0;
-              const nd = sinSesion.get(lineKey(i.id, i.variante_id));
-              return (
-                <div key={lineKey(i.id, i.variante_id)} className={`cart-line${nd ? ' no-disp' : ''}`}>
-                  {i.imagen ? <img src={imgOpt(i.imagen, 160)} alt="" className="cart-line-img" /> : <div className="cart-line-img ph"><Smartphone size={20} /></div>}
-                  <div className="cart-line-info">
-                    <div className="cart-line-name">{i.nombre || i.modelo}</div>
-                    {i.variante_label && <div className="cart-line-var">{i.variante_label}</div>}
-                    {nd ? <div className="cart-line-nd"><AlertCircle size={13} /> Ingresá con tu cuenta mayorista para comprarlo</div>
-                      : <div className="cart-line-pu">{mon === 'ARS' && base > pu ? <><s>{fmtARS(base)}</s> <b>{fmtARS(pu)}</b></> : fmtMon(pu, mon)} c/u</div>}
-                  </div>
-                  <div className="qty-ctl">
-                    <button onClick={() => updateCartQty(sec.id, i.id, i.qty - 1, i.variante_id)} aria-label="Restar uno">−</button>
-                    <input type="number" min="1" value={i.qty} onChange={e => { const v = parseInt(e.target.value) || 1; updateCartQty(sec.id, i.id, Math.max(1, v), i.variante_id); }} aria-label="Cantidad" />
-                    <button onClick={() => updateCartQty(sec.id, i.id, i.qty + 1, i.variante_id)} aria-label="Sumar uno">+</button>
-                  </div>
-                  <span className="cart-line-total">{nd ? '—' : si ? fmtMon(pu * i.qty, mon) : '…'}</span>
-                  <button onClick={() => removeFromCart(sec.id, i.id, i.variante_id)} className="cart-line-del" aria-label="Quitar del carrito"><Trash2 size={15} /></button>
-                </div>
-              );
-            })}
+            {itemsEnvio.map(i => lineaCarrito(i, false))}
 
             {/* Envío de esta tienda */}
             {s && s.requiere_envio && entregaTipo === 'envio' && (
@@ -4165,12 +4190,19 @@ function CartPage() {
             )}
             {s && entregaTipo === 'retiro' && s.requiere_envio && <div className="envio-calc-muted"><Store size={14} /> Retirás en el local. Te avisamos cuando esté listo.</div>}
 
-            <div className="cart-sec-sub">
+            {itemsEnvio.length > 0 && <div className="cart-sec-sub">
               <span>Total {sec.nombre}{s && s.envio.costo > 0 ? ' (con envío)' : s && entregaTipo === 'envio' && s.envio.a_cotizar ? ' (+ envío a cotizar)' : ''}</span>
               <span>{s ? fmtARS(s.total) : '…'}</span>
-            </div>
+            </div>}
             {(() => { const cv = (cot && cot.usd && cot.usd.valor) || (cotUsdHook && cotUsdHook.valor) || 0; return s && cv > 0 && mostrarUsdSec(config, sec) ? <div className="cart-sec-sub cart-usd"><span>En dólares <small>(dólar a ${fmt(cv)})</small></span><span>{fmtUSD(s.total / cv)}</span></div> : null; })()}
             {s && s.subtotal_usdt > 0 && <div className="cart-sec-sub"><span>Subtotal USDT {sec.nombre}</span><span>{fmtMon(s.subtotal_usdt, 'USDT')}</span></div>}
+            {itemsRetiro.length > 0 && (
+              <div className="retiro-bloque">
+                <div className="retiro-head"><Store size={16} /><div><b>Retiro en el local</b><span>{itemsEnvio.length ? 'Estos productos no se envían: van en un pedido aparte para retirar en el local.' : 'Estos productos no se envían: los retirás en el local.'}</span></div></div>
+                {itemsRetiro.map(i => lineaCarrito(i, true))}
+                <div className="cart-sec-sub"><span>Total retiro en el local</span><span>{sR ? fmtARS(sR.total) : '…'}</span></div>
+              </div>
+            )}
           </section>
         );
       })}
@@ -4599,7 +4631,7 @@ function ImagenRedesModal({ producto, precioStr, precioViejo, descuento = 0, aho
 // PRODUCT DETAIL PAGE
 // ═══════════════════════════════════════════════════════════
 function ProductDetailPage() {
-  const { selectedProduct: p, seccionActual: navSec, secciones, nav, toast, addToCart, config, user, design, precioLista, precioEfectivo, ajusteCliente, precioFinalCliente } = useContext(Ctx);
+  const { selectedProduct: p, seccionActual: navSec, secciones, nav, toast, addToCart, config, user, design, precioLista, precioEfectivo, ajusteCliente, precioFinalCliente, retiroDe } = useContext(Ctx);
   // Sección REAL del producto (no la de navegación) — evita mostrar Local cuando el producto es de Deposito
   const sec = (p?.seccion_id && secciones.find(s => String(s.id) === String(p.seccion_id))) || navSec;
   const cursosAcad = useCursosAcademia();
@@ -4694,7 +4726,8 @@ function ProductDetailPage() {
     addToCart(sec?.id || p.seccion_id, p, qty, precioFinal, matched ? { ...matched, _label: label } : null);
   };
   const umbralGratis = Number(config['envio_gratis_desde_' + (p.seccion_id || sec?.id)]) || 0;
-  const envioGratisProd = !p.excluir_envio_gratis && (!!p.envio_gratis || (umbralGratis > 0 && precioFinal >= umbralGratis));
+  const retiroTxt = retiroDe ? retiroDe(p) : ''; // categoría que no se envía: solo retiro en el local
+  const envioGratisProd = !retiroTxt && !p.excluir_envio_gratis && (!!p.envio_gratis || (umbralGratis > 0 && precioFinal >= umbralGratis));
   const precioViejoStr = precioOriginal ? fmtARS(precioOriginal) : (matched && Number(matched.precio_oferta) > 0 && Number(matched.precio_oferta) < Number(matched.precio) ? fmtMon(matched.precio, monedaFinal) : '');
   const allImages = gallery.length ? gallery.map(g => g.url) : [p.imagen].filter(Boolean);
   // Foto de la opción elegida (ej: color) — si tiene, se muestra como imagen principal
@@ -4756,6 +4789,7 @@ function ProductDetailPage() {
         <div className="pdp-gallery">
           <div className="pdp-main-img">
             {envioGratisProd && !p.es_digital && <span className="pdp-free-badge">ENVÍO GRATIS</span>}
+            {retiroTxt && <span className="pdp-retiro-badge"><Store size={13} /> SOLO RETIRO EN EL LOCAL</span>}
             <button className={`card-fav pdp-fav${isFav ? ' active' : ''}`} onClick={toggleFav}><Ico n="heart" s={18} fill={isFav} /></button>
             {mainImg ? (
               <div className={`pdp-zoom${zoom ? ' activo' : ''}`}
@@ -4917,6 +4951,7 @@ function ProductDetailPage() {
           )}
 
           <AvisoMinimoCategoria p={p} />
+          {retiroTxt && <div className="pdp-retiro-aviso"><Store size={17} /><div><b>Solo retiro en el local</b><span>{retiroTxt}</span></div></div>}
           {waNum && <button className="pdp-wa" onClick={shareWA}><Ico n="message" s={16} /> Consultar por WhatsApp</button>}
           <AvisoSeccion sec={sec} compacto />
 
