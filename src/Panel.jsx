@@ -1977,14 +1977,14 @@ function CamScanner({ onScan, onClose, items, setQty, setPrecio, quitar, total, 
           <p style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 24, fontSize: 14 }}>Escaneá productos para agregarlos a la venta</p>
         ) : (
           items.map(i => (
-            <div key={i.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 0', borderBottom: '1px solid var(--border-light)' }}>
+            <div key={i._k || i.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 0', borderBottom: '1px solid var(--border-light)' }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div className="nombre-2l" style={{ fontSize: 13, fontWeight: 600 }} title={i.nombre || i.modelo}>{i.nombre || i.modelo}</div>
                 <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{fmtARS(i.precio_unitario * i.qty)}</div>
               </div>
-              <input type="number" value={i.qty} onChange={e => setQty(i.id, Number(e.target.value))} style={{ width: 52, textAlign: 'center' }} />
-              <input type="number" value={i.precio_unitario} onChange={e => setPrecio(i.id, Number(e.target.value))} style={{ width: 80 }} />
-              <button className="btn btn-danger btn-sm" onClick={() => quitar(i.id)}>✕</button>
+              <input type="number" value={i.qty} onChange={e => setQty(i._k, Number(e.target.value))} style={{ width: 52, textAlign: 'center' }} />
+              <input type="number" value={i.precio_unitario} onChange={e => setPrecio(i._k, Number(e.target.value))} style={{ width: 80 }} />
+              <button className="btn btn-danger btn-sm" onClick={() => quitar(i._k)}>✕</button>
             </div>
           ))
         )}
@@ -2189,7 +2189,9 @@ function AdminVentaManual() {
         if (!vivo) return;
         setItems(prev => prev.length ? prev : ms.map(m => {
           const n = { ...m, qty: Number(m.apartado_cantidad) || 1, _lista: pr[m.id] ? pr[m.id].precio : (Number(m.precio_base) || 0), _eft: pr[m.id] ? pr[m.id].precio_eft : (Number(m.precio_eft) || 0) };
-          return { ...n, precio_unitario: precioSegunPago(n, metodoPago) };
+          const modo = modoLinea(n, modoDe(metodoPago));
+          const l = { ...n, modo, _k: claveLinea(m.id, modo) };
+          return { ...l, precio_unitario: precioLinea(l) };
         }));
         toast(`Recuperamos ${ms.length === 1 ? '1 producto que tenías apartado' : `${ms.length} productos que tenías apartados`}`);
       } catch { /* sin apartados */ }
@@ -2304,35 +2306,57 @@ function AdminVentaManual() {
   };
 
   const agregar = async (p) => {
-    const actual = items.find(i => i.id === p.id);
-    const yaLleva = actual ? actual.qty : 0;
     setBusq(''); setResultados([]);
-    const sumarUno = (prev) => prev.map(i => i.id === p.id ? { ...i, qty: i.qty + 1 } : i);
+    const totalProd = qtyProd(items, p.id) + 1;
+    // Si ya hay un renglón de ese producto con el mismo medio de cobro, suma ahí
+    const existente = items.find(i => i.id === p.id && i.modo === modoLinea(i, modoDe(metodoPago)));
+    const sumarEn = (k) => (prev) => prev.map(i => i._k === k ? { ...i, qty: i.qty + 1 } : i);
     // El stock lo controla el servidor al apartar (sabe lo que tienen otros puntos de venta y las reservas web)
-    if (actual) { await apartarUI(p, yaLleva + 1, () => setItems(sumarUno)); return; }
+    if (existente) { await apartarUI(p, totalProd, () => setItems(sumarEn(existente._k))); return; }
     // Precio con el descuento que le toca (promo programada, oferta y, si ya elegiste cliente, su lista/revendedor)
     // _lista = precio normal (transferencia); _eft = precio en efectivo de la regla de su categoría
     const pr = (await preciosParaCliente([p.id], cliente?.id))[p.id];
-    const nuevo = { ...p, qty: 1, _lista: pr ? pr.precio : (Number(p.precio_base) || 0), _eft: pr ? pr.precio_eft : (Number(p.precio_eft) || 0) };
-    nuevo.precio_unitario = precioSegunPago(nuevo, metodoPago);
-    await apartarUI(p, 1, () => setItems(prev => prev.some(i => i.id === p.id) ? sumarUno(prev) : [...prev, nuevo]));
+    const base = { ...p, qty: 1, _lista: pr ? pr.precio : (Number(p.precio_base) || 0), _eft: pr ? pr.precio_eft : (Number(p.precio_eft) || 0) };
+    const modo = modoLinea(base, modoDe(metodoPago));
+    const nuevo = { ...base, modo, _k: claveLinea(p.id, modo) };
+    nuevo.precio_unitario = precioLinea(nuevo);
+    await apartarUI(p, totalProd, () => setItems(prev => prev.some(i => i._k === nuevo._k) ? sumarEn(nuevo._k)(prev) : [...prev, nuevo]));
   };
   // Productos con precio en efectivo propio: cobrando en efectivo van a ese precio, con otro medio al de lista (transferencia)
   function eftItem(i) { const e = Number(i._eft) || 0; return e > 0 && e < (Number(i._lista) || 0) ? e : 0; }
-  function precioSegunPago(i, metodo) { if (i._lista == null) return i.precio_unitario; return metodo === 'efectivo' && eftItem(i) ? eftItem(i) : Number(i._lista) || 0; }
-  useEffect(() => { setItems(prev => prev.map(i => i._precioManual ? i : { ...i, precio_unitario: precioSegunPago(i, metodoPago) })); }, [metodoPago]);
-  const setQty = async (id, qty) => {
-    const it = items.find(i => i.id === id); if (!it) return;
+  // Cada renglón se cobra en efectivo (precio EFT) o con otro medio (precio de lista). El mismo producto puede estar en
+  // dos renglones: ej. 3 módulos en efectivo y 1 por transferencia, en una sola venta.
+  function precioLinea(i) { if (i._lista == null) return i.precio_unitario; return i.modo === 'eft' && eftItem(i) ? eftItem(i) : Number(i._lista) || 0; }
+  function modoDe(metodo) { return metodo === 'efectivo' ? 'eft' : 'transf'; }
+  function modoLinea(i, modo) { return eftItem(i) > 0 ? modo : 'u'; }
+  function claveLinea(id, modo) { return `${id}:${modo}`; }
+  function qtyProd(lista, id) { return lista.filter(x => x.id === id).reduce((t, x) => t + x.qty, 0); }
+  // Junta renglones repetidos (mismo producto y mismo medio)
+  const fusionar = (lista) => { const out = []; for (const i of lista) { const e = out.find(x => x._k === i._k); if (e) e.qty += i.qty; else out.push({ ...i }); } return out; };
+  // El medio de pago de arriba cambia toda la venta (después cada renglón se puede cambiar suelto)
+  useEffect(() => { setItems(prev => fusionar(prev.map(i => { const modo = modoLinea(i, modoDe(metodoPago)); const n = { ...i, modo, _k: claveLinea(i.id, modo) }; return i._precioManual ? n : { ...n, precio_unitario: precioLinea(n) }; }))); }, [metodoPago]);
+  const cambiarModo = (k, modo) => setItems(prev => fusionar(prev.map(i => { if (i._k !== k) return i; const n = { ...i, modo, _k: claveLinea(i.id, modo), _precioManual: false }; return { ...n, precio_unitario: precioLinea(n) }; })));
+  const pasarUno = (k) => setItems(prev => {
+    const i = prev.find(x => x._k === k); if (!i || i.qty < 2) return prev;
+    const modo = i.modo === 'eft' ? 'transf' : 'eft';
+    const otro = { ...i, qty: 1, modo, _k: claveLinea(i.id, modo), _precioManual: false };
+    otro.precio_unitario = precioLinea(otro);
+    return fusionar([...prev.map(x => x._k === k ? { ...x, qty: x.qty - 1 } : x), otro]);
+  });
+  const volverLista = (k) => setItems(prev => prev.map(i => i._k === k ? { ...i, _precioManual: false, precio_unitario: precioLinea(i) } : i));
+  const setQty = async (k, qty) => {
+    const it = items.find(i => i._k === k); if (!it) return;
     const q = Math.max(1, Number(qty) || 1);
     if (q === it.qty) return;
-    await apartarUI(it, q, () => setItems(prev => prev.map(i => i.id === id ? { ...i, qty: q } : i)));
+    await apartarUI(it, qtyProd(items, it.id) - it.qty + q, () => setItems(prev => prev.map(i => i._k === k ? { ...i, qty: q } : i)));
   };
-  const setPrecio = (id, precio) => setItems(items.map(i => i.id === id ? { ...i, precio_unitario: precio, _precioManual: true } : i));
-  const quitar = (id) => {
-    const it = items.find(i => i.id === id);
-    setItems(prev => prev.filter(i => i.id !== id));
-    setEstadoAp(prev => { const n = { ...prev }; delete n[id]; return n; });
-    if (it && !sinTope(it)) api.apartar(id, 0).catch(() => {}); // se libera para la web y los otros puntos de venta
+  const setPrecio = (k, precio) => setItems(items.map(i => i._k === k ? { ...i, precio_unitario: precio, _precioManual: true } : i));
+  const quitar = (k) => {
+    const it = items.find(i => i._k === k); if (!it) return;
+    const queda = qtyProd(items, it.id) - it.qty;
+    setItems(prev => prev.filter(i => i._k !== k));
+    if (queda <= 0) setEstadoAp(prev => { const n = { ...prev }; delete n[it.id]; return n; });
+    if (!sinTope(it)) api.apartar(it.id, Math.max(0, queda)).catch(() => {}); // lo que sale del carrito se libera para la web y los otros puntos de venta
   };
   const vaciar = () => { setItems([]); setEstadoAp({}); api.liberarApartados().catch(() => {}); };
   // Al elegir o quitar el cliente se recalculan los precios con su lista/descuento (menos los que cambiaste a mano)
@@ -2340,11 +2364,18 @@ function AdminVentaManual() {
     const ids = items.filter(i => !i._precioManual).map(i => i.id);
     if (!ids.length) return;
     let vigente = true;
-    preciosParaCliente(ids, cliente?.id).then(pr => { if (vigente) setItems(prev => prev.map(i => { if (i._precioManual || !pr[i.id]) return i; const n = { ...i, _lista: pr[i.id].precio, _eft: pr[i.id].precio_eft }; return { ...n, precio_unitario: precioSegunPago(n, metodoPago) }; })); });
+    preciosParaCliente(ids, cliente?.id).then(pr => { if (vigente) setItems(prev => prev.map(i => { if (i._precioManual || !pr[i.id]) return i; const n = { ...i, _lista: pr[i.id].precio, _eft: pr[i.id].precio_eft }; return { ...n, precio_unitario: precioLinea(n) }; })); });
     return () => { vigente = false; };
   }, [cliente?.id]);
 
   const total = items.reduce((s, i) => s + (Number(i.precio_unitario) || 0) * i.qty, 0);
+  // Cuánto se cobra con cada medio: los renglones EFT en efectivo, los de lista con el medio elegido arriba (o transferencia)
+  const metodoLista = metodoPago === 'efectivo' ? 'transferencia' : metodoPago;
+  const ETQ_LISTA = { transferencia: 'TRANSF', tarjeta: 'TARJETA', qr: 'QR' };
+  const medioDe = (i) => i.modo === 'eft' ? 'efectivo' : i.modo === 'transf' ? metodoLista : metodoPago;
+  const porMedio = items.reduce((m, i) => { const k = medioDe(i); m[k] = (m[k] || 0) + (Number(i.precio_unitario) || 0) * i.qty; return m; }, {});
+  const medios = Object.keys(porMedio).filter(k => porMedio[k] > 0);
+  const NOMBRE_MEDIO = { efectivo: 'Efectivo', transferencia: 'Transferencia', tarjeta: 'Tarjeta', qr: 'QR / Mercado Pago' };
 
   const guardar = async () => {
     if (!items.length) { toast('Agregá al menos un producto', 'warning'); return; }
@@ -2359,10 +2390,10 @@ function AdminVentaManual() {
       await api.createPedido({
         seccion_id: Number(seccionId), tipo: 'pedido', estado: 'entregado', estado_pago: estadoPago,
         usuario_id: cliente ? cliente.id : undefined,
-        metodo_pago: pagoParcial && pagosVenta.length ? pagosVenta.map(p => p.metodo).join('+') : metodoPago,
+        metodo_pago: pagoParcial && pagosVenta.length ? pagosVenta.map(p => p.metodo).join('+') : (medios.join('+') || metodoPago),
         notas: notas || 'Venta de mostrador', subtotal: total, descuento: 0, total,
         sena: (pagoParcial && estadoPago !== 'pagado') ? totalSald : 0,
-        pagos: pagoParcial && pagosVenta.length ? pagosVenta : [{ metodo: metodoPago, recibido: total, cuenta_como: total, ajuste_pct: 0 }],
+        pagos: pagoParcial && pagosVenta.length ? pagosVenta : (medios.length ? medios.map(m => ({ metodo: m, recibido: porMedio[m], cuenta_como: porMedio[m], ajuste_pct: 0 })) : [{ metodo: metodoPago, recibido: total, cuenta_como: total, ajuste_pct: 0 }]),
         items: items.map(i => ({ producto_id: i.id, categoria: i.categoria, modelo: i.modelo, nombre_producto: i.nombre || i.modelo, cantidad: i.qty, precio_unitario: i.precio_unitario, precio_base: i.precio_base }))
       });
       toast(cliente ? `¡Venta registrada a ${cliente.nombre}!` : '¡Venta registrada! Stock descontado.');
@@ -2380,7 +2411,7 @@ function AdminVentaManual() {
         <select value={seccionId} onChange={e => setSeccionId(e.target.value)} style={{ width: 200 }}>
           {secciones.map(s => <option key={s.id} value={s.id}>{s.nombre}</option>)}
         </select>
-        <select value={metodoPago} onChange={e => setMetodoPago(e.target.value)} style={{ width: 160 }}>
+        <select value={metodoPago} onChange={e => setMetodoPago(e.target.value)} style={{ width: 160 }} title="Cambia el cobro de toda la venta. Después podés cambiar cada producto por separado.">
           <option value="efectivo">Efectivo</option>
           <option value="transferencia">Transferencia</option>
           <option value="tarjeta">Tarjeta</option>
@@ -2498,27 +2529,33 @@ function AdminVentaManual() {
         <table className="admin-table pos-items" style={{ marginBottom: 12 }}>
           <thead><tr><th>Producto</th><th style={{width:80}}>Cant</th><th style={{width:110}}>Precio</th><th style={{width:100}}>Subtotal</th><th style={{width:40}}></th></tr></thead>
           <tbody>
-            {items.map(i => (
-              <tr key={i.id}>
+            {items.map((i, idx) => (
+              <tr key={i._k}>
                 <td><ItemProd id={i.id} nombre={i.nombre || i.modelo} imagen={i.imagen} tam={36} />
-                  {eftItem(i) > 0 && <div className="pos-dual" style={{ marginTop: 3 }}><span className={metodoPago === 'efectivo' ? 'on' : ''}>EFT <b>{fmtARS(eftItem(i))}</b></span> · <span className={metodoPago !== 'efectivo' ? 'on' : ''}>TRANSF <b>{fmtARS(i._lista)}</b></span></div>}
-                  {!sinTope(i) && (() => { const e = estadoAp[i.id] || {}; const m = e.mio ? minRest(e.mio.vence_at) : 0; return (
+                  {eftItem(i) > 0 && <div className="pos-modo">
+                    <button type="button" className={i.modo === 'eft' ? 'on' : ''} onClick={() => cambiarModo(i._k, 'eft')} title="Cobrar este renglón en efectivo">EFT <b>{fmtARS(eftItem(i))}</b></button>
+                    <button type="button" className={i.modo === 'transf' ? 'on' : ''} onClick={() => cambiarModo(i._k, 'transf')} title="Cobrar este renglón con el precio de lista">{ETQ_LISTA[metodoLista] || 'TRANSF'} <b>{fmtARS(i._lista)}</b></button>
+                    {i.qty > 1 && <button type="button" className="pos-pasar" onClick={() => pasarUno(i._k)}>Pasar 1 a {i.modo === 'eft' ? (ETQ_LISTA[metodoLista] || 'TRANSF') : 'EFT'}</button>}
+                  </div>}
+                  {i._precioManual && i._lista != null && <button type="button" className="pos-volver" onClick={() => volverLista(i._k)}>Volver al precio de lista</button>}
+                  {!sinTope(i) && items.findIndex(x => x.id === i.id) === idx && (() => { const e = estadoAp[i.id] || {}; const m = e.mio ? minRest(e.mio.vence_at) : 0; return (
                     <div className="ap-chips">
-                      {e.mio ? <span className={`ap-chip ${m <= 3 ? 'urg' : 'ok'}`}><Clock size={11} /> Apartado · {m} min <button type="button" onClick={() => apartarUI(i, i.qty)}>Renovar</button></span>
-                        : e.perdido?.estado === 'tomado' ? <span className="ap-chip mal"><AlertTriangle size={11} /> Te lo tomó {e.perdido.por || 'otro vendedor'} <button type="button" onClick={() => apartarUI(i, i.qty)}>Volver a apartar</button></span>
-                        : e.perdido ? <span className="ap-chip urg"><Clock size={11} /> Apartado vencido <button type="button" onClick={() => apartarUI(i, i.qty)}>Apartar de nuevo</button></span> : null}
+                      {e.mio ? <span className={`ap-chip ${m <= 3 ? 'urg' : 'ok'}`}><Clock size={11} /> Apartado · {m} min <button type="button" onClick={() => apartarUI(i, qtyProd(items, i.id))}>Renovar</button></span>
+                        : e.perdido?.estado === 'tomado' ? <span className="ap-chip mal"><AlertTriangle size={11} /> Te lo tomó {e.perdido.por || 'otro vendedor'} <button type="button" onClick={() => apartarUI(i, qtyProd(items, i.id))}>Volver a apartar</button></span>
+                        : e.perdido ? <span className="ap-chip urg"><Clock size={11} /> Apartado vencido <button type="button" onClick={() => apartarUI(i, qtyProd(items, i.id))}>Apartar de nuevo</button></span> : null}
                       {e.en_lista > 0 && <span className="ap-chip info"><Users size={11} /> {e.en_lista === 1 ? '1 cliente lo espera en la web' : `${e.en_lista} clientes lo esperan en la web`}</span>}
                     </div>); })()}</td>
-                <td><input type="number" value={i.qty} onChange={e => setQty(i.id, Number(e.target.value))} style={{ width: 60 }} /></td>
-                <td><input type="number" value={i.precio_unitario} onChange={e => setPrecio(i.id, Number(e.target.value))} style={{ width: 90 }} /></td>
+                <td><input type="number" value={i.qty} onChange={e => setQty(i._k, Number(e.target.value))} style={{ width: 60 }} /></td>
+                <td><input type="number" value={i.precio_unitario} onChange={e => setPrecio(i._k, Number(e.target.value))} style={{ width: 90 }} /></td>
                 <td style={{ fontWeight: 700 }}>{fmtARS(i.precio_unitario * i.qty)}</td>
-                <td><button className="btn btn-danger btn-sm" onClick={() => quitar(i.id)}>✕</button></td>
+                <td><button className="btn btn-danger btn-sm" onClick={() => quitar(i._k)}>✕</button></td>
               </tr>
             ))}
           </tbody>
         </table>
       )}
 
+      {medios.length > 1 && !pagoParcial && <div className="pos-medios">Se cobra: {medios.map(m => <span key={m}>{NOMBRE_MEDIO[m] || m} <b>{fmtARS(porMedio[m])}</b></span>)}</div>}
       {items.length > 0 && <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Lo que está en el carrito queda apartado 20 minutos: nadie más lo puede vender (ni en la web ni en otro punto de venta).</span>
         <button type="button" className="btn btn-outline btn-sm" onClick={vaciar}>Vaciar y liberar</button>

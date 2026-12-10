@@ -1916,6 +1916,7 @@ function AsistenteChat({ onCerrar, onPersona, pendiente, onPendienteUsado }) {
         <input ref={inpRef} value={txt} onChange={e => setTxt(e.target.value)} placeholder="Escribí el modelo, ej: módulo Moto E40" maxLength={500} autoFocus />
         <button type="submit" disabled={!txt.trim() || enviando} aria-label="Enviar"><Send size={18} /></button>
       </form>
+      <div className="ia-legal">Es una IA y puede cometer errores.</div>
     </div>
   );
 }

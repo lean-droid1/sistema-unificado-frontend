@@ -2283,3 +2283,16 @@ html.dark .min-cat.ok { background: rgba(34,197,94,0.14); }
 .iac-msg.ia { align-self: flex-start; background: #fff; color: #111; }
 .iac-msg em { display: block; font-style: normal; font-size: 10.5px; color: #667781; margin-top: 2px; text-align: right; }
 @media (max-width: 640px) { .iac-fila { grid-template-columns: minmax(0, 1fr) 44px; } .iac-fila > span:nth-child(3), .iac-fila > span:nth-child(4) { display: none; } }
+.ia-legal { text-align: center; font-size: 11px; color: #667781; padding: 0 8px 7px; background: #f0f2f5; }
+.dark .ia-legal { background: #202c33; color: #8696a0; }
+
+/* ── Punto de venta: cobro por renglón (efectivo / lista) ── */
+.pos-modo { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.pos-modo button { border: 1px solid var(--border); background: transparent; color: var(--text-muted); font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; cursor: pointer; }
+.pos-modo button b { color: inherit; }
+.pos-modo button.on { border-color: #16a34a; background: rgba(22,163,74,.14); color: #15803d; }
+.dark .pos-modo button.on { color: #4ade80; }
+.pos-modo .pos-pasar { border-style: dashed; color: var(--accent); }
+.pos-volver { display: block; margin-top: 3px; border: 0; background: none; padding: 0; color: var(--accent); font-size: 11.5px; font-weight: 700; text-decoration: underline; cursor: pointer; }
+.pos-medios { display: flex; flex-wrap: wrap; gap: 14px; justify-content: flex-end; font-size: 13px; color: var(--text-muted); margin: -4px 0 10px; }
+.pos-medios b { color: var(--text); }
