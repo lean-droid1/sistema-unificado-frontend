@@ -2286,13 +2286,18 @@ html.dark .min-cat.ok { background: rgba(34,197,94,0.14); }
 .ia-legal { text-align: center; font-size: 11px; color: #667781; padding: 0 8px 7px; background: #f0f2f5; }
 .dark .ia-legal { background: #202c33; color: #8696a0; }
 
-/* ── Punto de venta: cobro por renglón (efectivo / lista) ── */
-.pos-modo { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-.pos-modo button { border: 1px solid var(--border); background: transparent; color: var(--text-muted); font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; cursor: pointer; }
-.pos-modo button b { color: inherit; }
-.pos-modo button.on { border-color: #16a34a; background: rgba(22,163,74,.14); color: #15803d; }
-.dark .pos-modo button.on { color: #4ade80; }
-.pos-modo .pos-pasar { border-style: dashed; color: var(--accent); }
-.pos-volver { display: block; margin-top: 3px; border: 0; background: none; padding: 0; color: var(--accent); font-size: 11.5px; font-weight: 700; text-decoration: underline; cursor: pointer; }
-.pos-medios { display: flex; flex-wrap: wrap; gap: 14px; justify-content: flex-end; font-size: 13px; color: var(--text-muted); margin: -4px 0 10px; }
+/* ── Punto de venta: precio por renglón con botones ── */
+.pos-precios { display: flex; flex-direction: column; gap: 4px; }
+.pos-precios button { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; border: 1px solid var(--border); background: transparent; color: var(--text-muted); font-size: 12px; padding: 4px 9px; border-radius: 8px; cursor: pointer; text-align: left; }
+.pos-precios button b { color: var(--text); font-size: 13px; }
+.pos-precios button.on { border-color: #16a34a; background: rgba(22,163,74,.14); color: #15803d; font-weight: 700; }
+.dark .pos-precios button.on { color: #4ade80; }
+.pos-precios button.on b { color: inherit; }
+.pos-otro { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 11.5px; color: var(--text-muted); }
+.pos-otro input { width: 84px; padding: 3px 6px !important; font-size: 12.5px !important; }
+.pos-otro button { border: 0; background: none; padding: 0; color: var(--accent); font-size: 11.5px; font-weight: 700; text-decoration: underline; cursor: pointer; }
+.pos-pasar { display: inline-block; margin-top: 4px; border: 1px dashed var(--accent); background: transparent; color: var(--accent); font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; cursor: pointer; }
+.pos-medios { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; justify-content: flex-end; font-size: 13px; color: var(--text-muted); margin: -4px 0 10px; }
 .pos-medios b { color: var(--text); }
+.pos-medios select { padding: 3px 8px !important; font-size: 12.5px !important; width: auto !important; }
+@media (max-width: 700px) { .pos-items th:nth-child(3), .pos-items td:nth-child(3) { min-width: 150px; } }
