@@ -493,7 +493,7 @@ function AdminPanel() {
   // Mapa tab → permiso requerido
   const tabPerm = {
     pedidos: 'pedidos', presupuestos: 'pedidos', arrepentimientos: 'pedidos',
-    venta_manual: 'pedidos', caja: 'stats',
+    venta_manual: 'pedidos', caja: 'stats', ia_consultas: 'stats',
     cupones: 'config', promociones: 'config', carritos: 'stats',
     leads: 'stats', analytics: 'config',
     productos: 'productos', categorias: 'productos', listas: 'listas', costo_proveedor: 'config',
@@ -513,6 +513,7 @@ function AdminPanel() {
       { id: 'pedidos', label: 'Pedidos' },
       { id: 'presupuestos', label: 'Presupuestos' },
       { id: 'venta_manual', label: 'Punto de venta' },
+      { id: 'ia_consultas', label: 'Consultas del chat' },
       { id: 'caja', label: 'Caja / Arqueo' },
       { id: 'arrepentimientos', label: 'Arrepentimientos' },
     ]},
@@ -699,6 +700,7 @@ function AdminPanel() {
         {adminTab === 'analytics' && <AdminAnalytics />}
         {adminTab === 'costo_proveedor' && <AdminCostoProveedor />}
         {adminTab === 'leads' && <AdminLeads />}
+        {adminTab === 'ia_consultas' && <AdminIAConsultas />}
       </div>
     </div>
   );
@@ -2115,9 +2117,12 @@ function AvisosCampana() {
     else if (/^apartado|^espera/.test(a.tipo)) setAdminTab('venta_manual');
   };
   const pedirPermiso = async () => { try { const r = await Notification.requestPermission(); setPermiso(r); if (r === 'granted') sonarAviso(); } catch {} };
-  return (
-    <div className="avisos-campana">
-      <button type="button" className={`avisos-btn${data.no_leidos ? ' con' : ''}`} onClick={() => setAbierto(!abierto)} aria-label="Avisos" title="Avisos">
+  // La campana va en la barra de arriba, junto al carrito (si no está ese lugar, queda flotando)
+  const [slot, setSlot] = useState(null);
+  useEffect(() => { setSlot(document.getElementById('avisos-slot')); }, []);
+  const contenido = (
+    <div className={`avisos-campana${slot ? ' en-barra' : ''}`}>
+      <button type="button" className={`icon-btn avisos-btn${data.no_leidos ? ' con' : ''}`} onClick={() => setAbierto(!abierto)} aria-label="Avisos" title="Avisos">
         <Bell size={18} />{data.no_leidos > 0 && <span className="avisos-badge">{data.no_leidos > 99 ? '99+' : data.no_leidos}</span>}
       </button>
       {abierto && (<>
@@ -2141,6 +2146,7 @@ function AvisosCampana() {
       </>)}
     </div>
   );
+  return slot ? createPortal(contenido, slot) : contenido;
 }
 
 function AdminVentaManual() {
@@ -7892,6 +7898,148 @@ function AdminContactos() {
   );
 }
 
+// ── Consultas del chat (asistente con IA): qué preguntan, qué falta comprar, ventas desde el chat y qué enseñarle ──
+const ESTADO_IA = { con_stock: ['Con stock', 'ok'], sin_stock: ['Sin stock', 'urg'], no_hay: ['No está en el catálogo', 'mal'], fuera: ['Categoría no habilitada', 'info'] };
+function AdminIAConsultas() {
+  const { toast } = useContext(Ctx);
+  const [dias, setDias] = useState(30);
+  const [d, setD] = useState(null);
+  const [cargando, setCargando] = useState(true);
+  const [sinonimos, setSinonimos] = useState([]);
+  const [nuevo, setNuevo] = useState({ palabra: '', equivale: '' });
+  const [prueba, setPrueba] = useState({ texto: '', r: null });
+  const [chats, setChats] = useState([]);
+  const [verChat, setVerChat] = useState(null);
+  const cargar = async () => {
+    setCargando(true);
+    try { setD(await api.getIAEstadisticas(dias)); } catch (e) { toast(e.message, 'error'); }
+    api.getIASinonimos().then(r => setSinonimos(Array.isArray(r) ? r : [])).catch(() => {});
+    api.getIAChats(false).then(r => setChats(Array.isArray(r) ? r : [])).catch(() => {});
+    setCargando(false);
+  };
+  useEffect(() => { cargar(); }, [dias]);
+  const ensenar = async (palabra, equivale) => {
+    try { await api.crearIASinonimo(palabra, equivale); toast(`Aprendido: "${palabra}" = "${equivale}"`); setNuevo({ palabra: '', equivale: '' }); cargar(); } catch (e) { toast(e.message, 'error'); }
+  };
+  const borrar = async (id) => { try { await api.borrarIASinonimo(id); setSinonimos(s => s.filter(x => x.id !== id)); } catch (e) { toast(e.message, 'error'); } };
+  const probar = async () => { if (!prueba.texto.trim()) return; try { setPrueba(p => ({ ...p, r: null })); const r = await api.probarIABusqueda(prueba.texto); setPrueba(p => ({ ...p, r })); } catch (e) { toast(e.message, 'error'); } };
+  const abrirChat = async (id) => { try { setVerChat(await api.getIAChat(id)); } catch (e) { toast(e.message, 'error'); } };
+  const exportar = () => {
+    const filas = [['Buscado', 'Veces', 'Estado', 'Sin stock', 'No está en el catálogo', 'Categoría no habilitada', 'Última vez', 'Productos']];
+    (d?.faltantes || []).forEach(f => filas.push([f.buscado, f.veces, (ESTADO_IA[f.estado] || [''])[0], f.sin_stock, f.no_hay, f.fuera, new Date(f.ultima).toLocaleString('es-AR'), (f.productos || []).map(p => p.nombre).join(' / ')]));
+    const csv = '﻿' + filas.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(';')).join('\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = `faltantes-chat-${new Date().toISOString().slice(0, 10)}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  const fecha = (f) => new Date(f).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const r = d?.resumen || {};
+  return (
+    <div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+        <h3>Consultas del chat</h3>
+        <div style={{ display: 'flex', gap: 6 }}>
+          {[7, 30, 90].map(n => <button key={n} type="button" className={`btn btn-sm ${dias === n ? 'btn-primary' : 'btn-outline'}`} onClick={() => setDias(n)}>{n} días</button>)}
+          <button type="button" className="btn btn-outline btn-sm" onClick={cargar}><RefreshCw size={13} /> Actualizar</button>
+        </div>
+      </div>
+      {cargando && !d ? <div className="empty-state"><p>Cargando…</p></div> : !d ? null : (<>
+        <div className="iac-kpis">
+          <div className="iac-kpi"><span>Consultas</span><b>{r.consultas || 0}</b><small>{r.con_stock_pct || 0}% con stock</small></div>
+          <div className="iac-kpi"><span>Conversaciones</span><b>{r.chats || 0}</b><small>{r.derivados || 0} pasadas a un vendedor</small></div>
+          <div className="iac-kpi"><span>Ventas desde el chat</span><b>{r.pedidos || 0}</b><small>{r.chats_con_compra || 0} conversaciones terminaron en compra</small></div>
+          <div className="iac-kpi"><span>Total vendido</span><b>{fmtARS(r.total_vendido || 0)}</b><small>pedidos no cancelados</small></div>
+        </div>
+
+        <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
+            <h4><Package size={15} style={{ verticalAlign: '-2px' }} /> Lo que piden y no tenés</h4>
+            {d.faltantes.length > 0 && <button type="button" className="btn btn-outline btn-sm" onClick={exportar}><FileText size={13} /> Exportar lista</button>}
+          </div>
+          <p style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 10 }}>Ordenado por cantidad de consultas: es tu lista para pedirle al proveedor.</p>
+          {d.faltantes.length === 0 ? <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>Todavía no hay consultas de cosas que no tengas.</p> : (
+            <div className="iac-tabla">
+              <div className="iac-fila iac-cab"><span>Buscado</span><span>Veces</span><span>Estado</span><span>Última vez</span></div>
+              {d.faltantes.map(f => (
+                <div key={f.clave} className="iac-fila">
+                  <span><b>{f.buscado}</b>{f.productos?.length > 0 && <small>{f.productos.map(p => p.nombre).join(' · ')}</small>}</span>
+                  <span>{f.veces}</span>
+                  <span><span className={`ap-chip ${(ESTADO_IA[f.estado] || ['', 'info'])[1]}`}>{(ESTADO_IA[f.estado] || [f.estado])[0]}</span></span>
+                  <span>{fecha(f.ultima)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+          <h4 style={{ marginBottom: 6 }}><BarChart3 size={15} style={{ verticalAlign: '-2px' }} /> Lo más consultado</h4>
+          {d.grupos.length === 0 ? <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>Todavía no hay consultas en este período.</p> : (
+            <div className="iac-tabla">
+              <div className="iac-fila iac-cab"><span>Buscado</span><span>Veces</span><span>Con stock</span><span>Última vez</span></div>
+              {d.grupos.slice(0, 40).map(g => (
+                <div key={g.clave} className="iac-fila">
+                  <span><b>{g.buscado}</b>{g.productos?.length > 0 && <small>{g.productos.map(p => p.nombre).join(' · ')}</small>}</span>
+                  <span>{g.veces}</span>
+                  <span>{g.veces ? Math.round(100 * g.con_stock / g.veces) : 0}%</span>
+                  <span>{fecha(g.ultima)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+          <h4 style={{ marginBottom: 6 }}><Lightbulb size={15} style={{ verticalAlign: '-2px' }} /> Enseñarle</h4>
+          <p style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 10 }}>Cuando los clientes escriben un modelo de otra forma, le enseñás a qué equivale y la próxima vez lo encuentra solo.</p>
+          {d.sugerencias.length > 0 && <div style={{ marginBottom: 12 }}>
+            <div className="form-label">Sugerencias (búsquedas que no encontraron nada)</div>
+            {d.sugerencias.map(sg => (
+              <div key={sg.palabra} className="iac-sug">
+                <span>Escribieron <b>"{sg.consulta}"</b>. Si <b>"{sg.palabra}"</b> es <b>"{sg.equivale}"</b>, encontraría {sg.encontraria} {sg.encontraria === 1 ? 'producto' : 'productos'}{sg.ejemplo ? ` (ej. ${sg.ejemplo})` : ''}.</span>
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => ensenar(sg.palabra, sg.equivale)}>Aprobar</button>
+              </div>
+            ))}
+          </div>}
+          <div className="form-label">Cuando escriban…</div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+            <input style={{ flex: 1, minWidth: 140 }} value={nuevo.palabra} onChange={e => setNuevo({ ...nuevo, palabra: e.target.value })} placeholder='Ej: "pila" o "e 40"' />
+            <span style={{ fontSize: 13 }}>buscá</span>
+            <input style={{ flex: 1, minWidth: 140 }} value={nuevo.equivale} onChange={e => setNuevo({ ...nuevo, equivale: e.target.value })} placeholder='Ej: "batería" o "e40"' />
+            <button type="button" className="btn btn-primary btn-sm" disabled={!nuevo.palabra.trim() || !nuevo.equivale.trim()} onClick={() => ensenar(nuevo.palabra, nuevo.equivale)}>Enseñar</button>
+          </div>
+          {sinonimos.length > 0 && <div className="iac-sins">{sinonimos.map(x => <span key={x.id} className="iac-sin">"{x.palabra}" = "{x.equivale}" <button type="button" onClick={() => borrar(x.id)} aria-label="Borrar"><X size={12} /></button></span>)}</div>}
+          <div className="form-label" style={{ marginTop: 12 }}>Probar cómo busca</div>
+          <form style={{ display: 'flex', gap: 8 }} onSubmit={e => { e.preventDefault(); probar(); }}>
+            <input style={{ flex: 1 }} value={prueba.texto} onChange={e => setPrueba({ texto: e.target.value, r: null })} placeholder="Escribí como lo haría un cliente, ej: pantalla moto e 40" />
+            <button type="submit" className="btn btn-outline btn-sm">Probar</button>
+          </form>
+          {prueba.r && <div style={{ fontSize: 13, marginTop: 8 }}>Busca <b>"{prueba.r.busca}"</b>: {prueba.r.n === 0 ? 'no encuentra nada en las categorías habilitadas.' : `encuentra ${prueba.r.n}: ${prueba.r.productos.map(p => `${p.nombre} (${p.stock > 0 ? `stock ${p.stock}` : 'sin stock'})`).join(' · ')}`}</div>}
+        </div>
+
+        <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+          <h4 style={{ marginBottom: 8 }}><MessageCircle size={15} style={{ verticalAlign: '-2px' }} /> Conversaciones</h4>
+          {chats.length === 0 ? <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>Todavía no hay conversaciones.</p> : chats.map(c => (
+            <button type="button" key={c.id} className="iac-chat" onClick={() => abrirChat(c.id)}>
+              <span className="iac-chat-txt"><b>{c.cliente || 'Visitante'}</b><small>{c.ultimo || ''}</small></span>
+              <span className="iac-chat-meta">{c.derivado && <span className="ap-chip info">Pasada a vendedor</span>}{c.pedidos > 0 && <span className="ap-chip ok">Compró</span>}<em>{fecha(c.actualizado_at)}</em></span>
+            </button>
+          ))}
+        </div>
+      </>)}
+
+      {verChat && (
+        <div className="modal-overlay" onClick={() => setVerChat(null)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 520 }}>
+            <div className="modal-header"><span className="modal-title">{verChat.cliente || 'Visitante'} · {fecha(verChat.creado_at)}</span><button className="modal-close" onClick={() => setVerChat(null)}>✕</button></div>
+            <div className="modal-body iac-conv">
+              {(verChat.mensajes || []).map((m, k) => <div key={k} className={`iac-msg ${m.role === 'user' ? 'yo' : 'ia'}`}><div>{m.content}</div>{m.at && <em>{fecha(m.at)}</em>}</div>)}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AdminLeads() {
   const { toast, config } = useContext(Ctx);
   const [leads, setLeads] = useState([]);
@@ -8150,6 +8298,77 @@ function AdminEnviosCustom() {
 // ─── Reservas de retiro en el local + horario de atención (el tiempo de la reserva corre solo en horario) ───
 const DIAS_SEMANA = [['1', 'Lunes'], ['2', 'Martes'], ['3', 'Miércoles'], ['4', 'Jueves'], ['5', 'Viernes'], ['6', 'Sábado'], ['0', 'Domingo']];
 const hoyAR = () => new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
+// ── Asistente con IA del chat de la web: qué categorías puede responder, a qué WhatsApp deriva, clave y uso ──
+function AsistenteIAConfig({ c, setC }) {
+  const { toast, secciones } = useContext(Ctx);
+  const [catsPorSec, setCatsPorSec] = useState({});
+  const [uso, setUso] = useState([]);
+  let sel = [];
+  try { sel = JSON.parse(c.ia_categorias || '[]'); } catch { sel = []; }
+  const selSet = new Set(sel.map(String));
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      const out = {};
+      for (const s of (secciones || [])) {
+        try { const r = await api.getCategoriasAdmin(s.id); out[s.id] = (Array.isArray(r) ? r : (r.categorias || [])).filter(x => (Number(x.cantidad) || 0) > 0).map(x => x.categoria || x.nombre).filter(Boolean); } catch { out[s.id] = []; }
+      }
+      if (vivo) setCatsPorSec(out);
+    })();
+    api.getIAUso().then(r => { if (vivo) setUso(Array.isArray(r) ? r : []); }).catch(() => {});
+    return () => { vivo = false; };
+  }, [secciones && secciones.length]);
+  const toggle = (k) => { const n = new Set(selSet); if (n.has(k)) n.delete(k); else n.add(k); setC({ ...c, ia_categorias: JSON.stringify([...n]) }); };
+  const guardar = async () => {
+    const datos = {
+      ia_activa: c.ia_activa === 'true' ? 'true' : 'false', ia_categorias: c.ia_categorias || '[]', ia_whatsapp: String(c.ia_whatsapp || '').replace(/\D/g, ''),
+      ia_modelo: c.ia_modelo || 'claude-haiku-5-5', ia_max_diario: String(c.ia_max_diario || '600'), ia_auto_abrir: c.ia_auto_abrir === 'false' ? 'false' : 'true',
+      ia_bienvenida: c.ia_bienvenida || '', ia_globo: c.ia_globo || '', ia_botones: c.ia_botones || '', ia_instrucciones_secret: c.ia_instrucciones_secret || '',
+    };
+    if (c.ia_api_key !== undefined) datos.ia_api_key = String(c.ia_api_key || '').trim();
+    if (datos.ia_activa === 'true' && !datos.ia_api_key) toast('Ojo: sin la clave de la API el asistente no va a responder', 'error');
+    try { await api.updateConfig(datos); setC({ ...c, ...datos }); toast('Asistente guardado'); } catch (e) { toast(e.message, 'error'); }
+  };
+  const hoy = uso[0] || null;
+  const mes = uso.reduce((a, u) => ({ m: a.m + (Number(u.mensajes) || 0), i: a.i + (Number(u.tokens_in) || 0), o: a.o + (Number(u.tokens_out) || 0) }), { m: 0, i: 0, o: 0 });
+  const precioMod = (c.ia_modelo || 'claude-haiku-5-5').includes('sonnet') ? [2, 10] : [0.1, 0.5];
+  const usd = (mes.i * precioMod[0] + mes.o * precioMod[1]) / 1e6;
+  return (
+    <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+      <h4 style={{ marginBottom: 8 }}><MessageCircle size={15} style={{ verticalAlign: '-2px' }} /> Asistente con IA (chat de la web)</h4>
+      <p style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 12 }}>Responde al instante con stock y precios reales de las categorías que tildes, explica el retiro y el horario, y pasa a WhatsApp lo que no sabe. Lo que preguntan queda registrado para saber qué comprar.</p>
+      <label className="rp-manual" style={{ marginTop: 0, marginBottom: 12 }}><input type="checkbox" checked={c.ia_activa === 'true'} onChange={e => setC({ ...c, ia_activa: e.target.checked ? 'true' : 'false' })} /> Asistente activo en la tienda</label>
+      <div className="form-row">
+        <div className="form-group"><label className="form-label">Clave de la API de Claude</label><input type="password" autoComplete="off" value={c.ia_api_key || ''} onChange={e => setC({ ...c, ia_api_key: e.target.value })} placeholder="sk-ant-..." /></div>
+        <div className="form-group"><label className="form-label">Modelo</label><select value={c.ia_modelo || 'claude-haiku-5-5'} onChange={e => setC({ ...c, ia_modelo: e.target.value })}><option value="claude-haiku-5-5">Haiku 5.5 (recomendado, el más barato)</option><option value="claude-sonnet-5-5">Sonnet 5.5 (más inteligente, ~20 veces más caro)</option></select></div>
+      </div>
+      <div className="form-label" style={{ marginTop: 4 }}>Qué puede responder y vender</div>
+      <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>Tildá solo lo que tenga el stock bien contado. Si preguntan por otra cosa, lo pasa a un vendedor.</p>
+      <div className="ia-cats">
+        {(secciones || []).map(s => (catsPorSec[s.id] || []).length > 0 && (
+          <div key={s.id} className="ia-cats-sec">
+            <div className="ia-cats-tit">{s.nombre}</div>
+            {(catsPorSec[s.id] || []).map(cat => { const k = `${s.id}|${cat}`; return <label key={k} className="ia-cat"><input type="checkbox" checked={selSet.has(k)} onChange={() => toggle(k)} /> {cat}</label>; })}
+          </div>
+        ))}
+      </div>
+      <div className="form-row" style={{ marginTop: 12 }}>
+        <div className="form-group"><label className="form-label">WhatsApp al que deriva</label><input value={c.ia_whatsapp || ''} onChange={e => setC({ ...c, ia_whatsapp: e.target.value })} placeholder="Ej: 1123456789" inputMode="tel" /></div>
+        <div className="form-group"><label className="form-label">Máximo de respuestas por día</label><input type="number" min="0" max="20000" value={c.ia_max_diario || '600'} onChange={e => setC({ ...c, ia_max_diario: e.target.value })} /></div>
+      </div>
+      <div className="form-group"><label className="form-label">Mensaje de bienvenida</label><input value={c.ia_bienvenida || ''} onChange={e => setC({ ...c, ia_bienvenida: e.target.value })} placeholder="¡Hola! Decime qué modelo buscás y te digo al instante si hay stock y el precio." /></div>
+      <div className="form-row">
+        <div className="form-group"><label className="form-label">Globito automático</label><input value={c.ia_globo || ''} onChange={e => setC({ ...c, ia_globo: e.target.value })} placeholder="¿Qué modelo buscás?" /></div>
+        <div className="form-group"><label className="form-label">Botones rápidos (separados por coma)</label><input value={c.ia_botones || ''} onChange={e => setC({ ...c, ia_botones: e.target.value })} placeholder="Módulo,Batería,Tapa" /></div>
+      </div>
+      <label className="rp-manual" style={{ marginTop: 0, marginBottom: 12 }}><input type="checkbox" checked={c.ia_auto_abrir !== 'false'} onChange={e => setC({ ...c, ia_auto_abrir: e.target.checked ? 'true' : 'false' })} /> Mostrar el globito solo en la sección y los productos que responde</label>
+      <div className="form-group"><label className="form-label">Indicaciones extra para el asistente (opcional)</label><textarea rows={3} value={c.ia_instrucciones_secret || ''} onChange={e => setC({ ...c, ia_instrucciones_secret: e.target.value })} placeholder="Ej: los módulos tienen 30 días de garantía si no están golpeados ni mojados. Colocación en el local: consultar." /></div>
+      {uso.length > 0 && <p style={{ fontSize: 12.5, color: 'var(--text-muted)', margin: '4px 0 10px' }}>Hoy: <b>{hoy && hoy.fecha && String(hoy.fecha).slice(0, 10) === new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Argentina/Buenos_Aires' }) ? hoy.mensajes : 0}</b> respuestas · Últimos 30 días: <b>{mes.m}</b> respuestas, costo estimado <b>US$ {usd.toFixed(2)}</b></p>}
+      <button type="button" className="btn btn-primary" onClick={guardar}>Guardar asistente</button>
+    </div>
+  );
+}
+
 function ReservasLocalConfig({ c, setC }) {
   const { toast } = useContext(Ctx);
   let horario = {};
@@ -8253,6 +8472,7 @@ function AdminConfig() {
 
       {/* Mantenimiento */}
       <ReservasLocalConfig c={c} setC={setC} />
+      <AsistenteIAConfig c={c} setC={setC} />
       <div className="card" style={{ padding: 16 }}>
         <h4 style={{ marginBottom: 8 }}><Wrench size={15} style={{ verticalAlign: '-2px' }} /> Modo mantenimiento</h4>
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}><input type="checkbox" checked={m.activo} onChange={e => setM({ ...m, activo: e.target.checked })} /> Activar mantenimiento</label>

@@ -227,7 +227,12 @@ export async function getHistorialPedido(pedidoId) { return f(`/api/pedidos/${pe
 export async function addPago(pedidoId, datos) { return f(`/api/pedidos/${pedidoId}/pagos`, { method: 'POST', body: JSON.stringify(datos) }); }
 export async function deletePago(pedidoId, pagoId) { return f(`/api/pedidos/${pedidoId}/pagos/${pagoId}`, { method: 'DELETE' }); }
 export async function createPedido(data) { return f('/api/pedidos', { method: 'POST', body: JSON.stringify(data) }); }
-export async function createPedidosMulti(pedidos, is_test=false, extra={}) { return f('/api/pedidos/multi', { method: 'POST', body: JSON.stringify({ pedidos, is_test, ...extra }) }); }
+export async function createPedidosMulti(pedidos, is_test=false, extra={}) {
+  // Si la compra sale de una charla con el asistente (últimas 48 h), se marca para las estadísticas
+  let ia_sesion;
+  try { const u = Number(localStorage.getItem('gm_ia_ultimo') || 0); if (u && Date.now() - u < 48 * 3600000) ia_sesion = localStorage.getItem('gm_ia_sesion') || undefined; } catch {}
+  return f('/api/pedidos/multi', { method: 'POST', body: JSON.stringify({ pedidos, is_test, ...extra, ia_sesion }) });
+}
 // Precios, envío por tienda, cupón y totales calculados por el servidor (lo mismo que se va a cobrar)
 export async function cotizarCarrito(body) { return f('/api/carrito/cotizar', { method: 'POST', body: JSON.stringify(body) }); }
 // Programa de profes: código por profe, alumnos vinculados y saldo a favor
@@ -387,6 +392,16 @@ export async function apartadosMios() { return f('/api/apartados/mios'); }
 export async function apartadosEstado(ids) { return f(`/api/apartados/estado?ids=${ids.join(',')}`); }
 export async function liberarApartados() { return f('/api/apartados/liberar-todos', { method: 'POST', body: '{}' }); }
 export async function tomarReserva(productoId, pedidoId) { return f('/api/apartados/tomar-reserva', { method: 'POST', body: JSON.stringify({ producto_id: productoId, pedido_id: pedidoId }) }); }
+// Asistente con IA (chat de la web)
+export async function iaChat(sesion, texto, viendo) { return f('/api/ia/chat', { method: 'POST', body: JSON.stringify({ sesion, texto, viendo }) }); }
+export async function getIAUso() { return f('/api/ia/uso'); }
+export async function getIAEstadisticas(dias) { return f(`/api/ia/estadisticas?dias=${dias || 30}`); }
+export async function getIAChats(soloDerivados) { return f(`/api/ia/chats${soloDerivados ? '?derivados=1' : ''}`); }
+export async function getIAChat(id) { return f(`/api/ia/chats/${id}`); }
+export async function getIASinonimos() { return f('/api/ia/sinonimos'); }
+export async function crearIASinonimo(palabra, equivale) { return f('/api/ia/sinonimos', { method: 'POST', body: JSON.stringify({ palabra, equivale }) }); }
+export async function borrarIASinonimo(id) { return f(`/api/ia/sinonimos/${id}`, { method: 'DELETE' }); }
+export async function probarIABusqueda(texto) { return f('/api/ia/probar-busqueda', { method: 'POST', body: JSON.stringify({ texto }) }); }
 // Avisos del panel (campana)
 export async function getAvisos() { return f('/api/avisos'); }
 export async function leerAvisos(ids) { return f('/api/avisos/leer', { method: 'POST', body: JSON.stringify(ids ? { ids } : {}) }); }

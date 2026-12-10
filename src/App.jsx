@@ -1598,6 +1598,7 @@ function Header() {
           </div>
         )}
         <div className="header-right">
+          {page === 'admin' && <span id="avisos-slot" className="avisos-slot" />}
           {!design.modo_tema && !THEME_PRESETS.find(t => t.id === design.plantilla) && <button className="icon-btn desktop-only" onClick={() => setDark(!dark)} title="Modo oscuro">{dark ? <Ico n="sun" /> : <Ico n="moon" />}</button>}
           {user && <button className="icon-btn desktop-only" onClick={() => nav('favoritos')} title="Favoritos"><Ico n="heart" /></button>}
           <button className={`icon-btn cart-btn${cartSalta ? ' salta' : ''}`} onClick={() => { if (page === 'cart') return; setCarritoAbierto(true); }} style={{ position: 'relative' }} aria-label={`Carrito${cartCount ? `, ${cartCount} productos` : ''}`}>
@@ -1826,8 +1827,134 @@ function NotifyStockModal() {
   );
 }
 
+// ── Asistente con IA (chat de la web) ──
+// Responde al instante con stock y precios reales; muestra tarjetas con Reservar; deriva a WhatsApp lo que no sabe.
+const iaSesion = () => {
+  try {
+    let s = localStorage.getItem('gm_ia_sesion');
+    if (!s || !/^[A-Za-z0-9-]{8,64}$/.test(s)) {
+      s = ((typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9-]/g, '').slice(0, 64);
+      localStorage.setItem('gm_ia_sesion', s);
+    }
+    return s;
+  } catch { return `s-${Date.now().toString(36)}`; }
+};
+function AsistenteChat({ onCerrar, onPersona, pendiente, onPendienteUsado }) {
+  const { config, setPage: nav, addToCart, selectedProduct, page, toast } = useContext(Ctx);
+  const [msgs, setMsgs] = useState(() => { try { return JSON.parse(sessionStorage.getItem('gm_ia_msgs') || '[]'); } catch { return []; } });
+  const [txt, setTxt] = useState('');
+  const [enviando, setEnviando] = useState(false);
+  const finRef = useRef(null), inpRef = useRef(null);
+  useEffect(() => {
+    try { sessionStorage.setItem('gm_ia_msgs', JSON.stringify(msgs.slice(-30))); } catch {}
+    if (finRef.current) finRef.current.scrollIntoView({ block: 'end' });
+  }, [msgs, enviando]);
+  const enviar = async (t) => {
+    const texto = String(t ?? txt).trim();
+    if (!texto || enviando) return;
+    setTxt(''); setMsgs(m => [...m, { de: 'yo', texto }]); setEnviando(true);
+    try {
+      const viendo = page === 'product' && selectedProduct ? (selectedProduct.nombre || selectedProduct.modelo || '') : '';
+      const r = await api.iaChat(iaSesion(), texto, viendo);
+      setMsgs(m => [...m, { de: 'ia', texto: r.texto, productos: r.productos || [], derivar: r.derivar || null }]);
+      try { localStorage.setItem('gm_ia_ultimo', String(Date.now())); } catch {}
+    } catch (e) {
+      setMsgs(m => [...m, { de: 'ia', texto: e.message || 'No pude responder. Probá de nuevo.', error: true }]);
+    }
+    setEnviando(false);
+    setTimeout(() => inpRef.current && inpRef.current.focus(), 50);
+  };
+  useEffect(() => { if (pendiente) { onPendienteUsado(); enviar(pendiente); } }, [pendiente]);
+  // Lo que consultó, para que el vendedor no tenga que repreguntar
+  const resumen = () => {
+    const ps = msgs.filter(m => m.productos && m.productos.length).flatMap(m => m.productos).slice(-3);
+    if (ps.length) return ps.map(p => `${p.nombre || p.modelo} (${p.stock > 0 ? `hay ${p.stock}` : p.en_prueba > 0 ? 'en prueba en el local' : 'sin stock'}${p.precio_efectivo ? `, efectivo ${fmtARS(p.precio_efectivo)}` : ''})`).join(', ');
+    const ult = [...msgs].reverse().find(m => m.de === 'yo');
+    return ult ? ult.texto : '';
+  };
+  const reservar = (p) => { addToCart(String(p.seccion_id), p, 1, p.precio_final); toast('Agregado al carrito'); onCerrar(); nav('cart'); };
+  const ver = (p) => { onCerrar(); nav('product', p); };
+  const rapidos = String(config.ia_botones || 'Módulo,Batería,Tapa').split(',').map(x => x.trim()).filter(Boolean).slice(0, 4);
+  const bienvenida = config.ia_bienvenida || '¡Hola! Decime qué modelo buscás y te digo al instante si hay stock y el precio.';
+  return (
+    <div className="wa-panel ia-panel">
+      <div className="wa-panel-head ia-head">
+        <div className="ia-head-info">
+          <div className="ia-avatar">{(config.nombre_tienda || 'T').charAt(0).toUpperCase()}<span className="wa-online" /></div>
+          <div>
+            <div className="wa-panel-title">{config.nombre_tienda || 'Asistente'}</div>
+            <div className="wa-panel-sub">Responde al instante</div>
+          </div>
+        </div>
+        <button className="wa-panel-close" onClick={onCerrar} aria-label="Cerrar">✕</button>
+      </div>
+      <div className="ia-body">
+        <div className="ia-msg ia"><div className="ia-burbuja">{bienvenida}</div></div>
+        {msgs.length === 0 && <div className="ia-rapidos">{rapidos.map(r => <button type="button" key={r} onClick={() => { setTxt(`${r} de `); setTimeout(() => inpRef.current && inpRef.current.focus(), 30); }}>{r}</button>)}</div>}
+        {msgs.map((m, k) => (
+          <div key={k} className={`ia-msg ${m.de === 'yo' ? 'yo' : 'ia'}${m.error ? ' err' : ''}`}>
+            <div className="ia-burbuja">{m.texto}</div>
+            {m.productos && m.productos.length > 0 && <div className="ia-cards">{m.productos.map(p => (
+              <div key={p.id} className="ia-card">
+                <button type="button" className="ia-card-img" onClick={() => ver(p)}>{p.imagen ? <img src={imgOpt(p.imagen, 160)} alt="" loading="lazy" /> : <Package size={22} />}</button>
+                <div className="ia-card-info">
+                  <button type="button" className="ia-card-nombre" onClick={() => ver(p)}>{p.nombre || p.modelo}</button>
+                  <div className={`ia-card-stock ${p.stock > 0 ? 'si' : p.en_prueba > 0 ? 'prueba' : 'no'}`}>{p.stock > 0 ? (p.stock >= 99 ? 'Disponible' : `Hay ${p.stock} en el local`) : p.en_prueba > 0 ? 'Lo están probando en el local' : 'Sin stock'}</div>
+                  {p.precio_efectivo ? <div className="ia-card-precio"><span>Efectivo <b>{fmtARS(p.precio_efectivo)}</b></span><span>Transf. <b>{fmtARS(p.precio_final)}</b></span></div> : <div className="ia-card-precio"><span><b>{fmtARS(p.precio_final)}</b></span></div>}
+                  {p.solo_retiro && <div className="ia-card-retiro"><Store size={11} /> Solo retiro en el local</div>}
+                  <div className="ia-card-acc">{p.stock > 0 ? <button type="button" className="ia-btn-res" onClick={() => reservar(p)}>Reservar</button> : <button type="button" className="ia-btn-ver" onClick={() => ver(p)}>{p.en_prueba > 0 ? 'Avisame si se libera' : 'Avisame cuando entre'}</button>}<button type="button" className="ia-btn-ver" onClick={() => ver(p)}>Ver</button></div>
+                </div>
+              </div>))}</div>}
+            {m.derivar && m.derivar.url && <a className="ia-btn-wa" href={m.derivar.url} target="_blank" rel="noopener noreferrer"><MessageCircle size={15} /> Seguir por WhatsApp con un vendedor</a>}
+          </div>
+        ))}
+        {enviando && <div className="ia-msg ia"><div className="ia-burbuja ia-escribiendo"><span /><span /><span /></div></div>}
+        <div ref={finRef} />
+      </div>
+      <div className="ia-persona"><button type="button" onClick={() => onPersona(resumen())}><User size={13} /> Hablar con una persona</button></div>
+      <form className="ia-input" onSubmit={e => { e.preventDefault(); enviar(); }}>
+        <input ref={inpRef} value={txt} onChange={e => setTxt(e.target.value)} placeholder="Escribí el modelo, ej: módulo Moto E40" maxLength={500} autoFocus />
+        <button type="submit" disabled={!txt.trim() || enviando} aria-label="Enviar"><Send size={18} /></button>
+      </form>
+    </div>
+  );
+}
+// Globito que aparece solo en la sección y los productos que maneja el asistente: "¿Qué modelo buscás?" con un campo para escribir
+function GloboAsistente({ onAbrir }) {
+  const { config, page, seccionActual, selectedProduct } = useContext(Ctx);
+  const [ver, setVer] = useState(false);
+  const [txt, setTxt] = useState('');
+  let cats = [];
+  try { cats = JSON.parse(config.ia_categorias || '[]'); } catch { cats = []; }
+  const secs = new Set(cats.map(c => String(c).split('|')[0]));
+  const aplica = config.ia_auto_abrir !== 'false' && (
+    (page === 'section' && seccionActual && secs.has(String(seccionActual.id))) ||
+    (page === 'product' && selectedProduct && cats.includes(`${selectedProduct.seccion_id}|${selectedProduct.categoria}`)));
+  useEffect(() => {
+    if (!aplica) { setVer(false); return; }
+    let ya = false; try { ya = sessionStorage.getItem('gm_ia_globo') === '1'; } catch {}
+    if (ya) return;
+    const t = setTimeout(() => { setVer(true); try { sessionStorage.setItem('gm_ia_globo', '1'); } catch {} }, 3500);
+    return () => clearTimeout(t);
+  }, [aplica]);
+  if (!ver) return null;
+  const ir = () => { const t = txt.trim(); setVer(false); onAbrir(t); };
+  return (
+    <div className="ia-globo">
+      <button type="button" className="ia-globo-x" onClick={() => setVer(false)} aria-label="Cerrar">✕</button>
+      <div className="ia-globo-tit">{config.ia_globo || '¿Qué modelo buscás?'}</div>
+      <div className="ia-globo-sub">Te digo stock y precio al instante.</div>
+      <form onSubmit={e => { e.preventDefault(); ir(); }}><input value={txt} onChange={e => setTxt(e.target.value)} placeholder="Ej: módulo E40" maxLength={200} autoFocus /><button type="submit" aria-label="Consultar"><Send size={15} /></button></form>
+    </div>
+  );
+}
+
 function WhatsAppFloat() {
   const { config, design, user } = useContext(Ctx);
+  const iaActiva = config.ia_activa === 'true';
+  const [modo, setModo] = useState('chat'); // con asistente: 'chat' o 'contactos' (hablar con una persona)
+  const [resumenIA, setResumenIA] = useState('');
+  const [pendiente, setPendiente] = useState('');
   const [contactos, setContactos] = useState([]);
   const [open, setOpen] = useState(false);
   const [sel, setSel] = useState(null); // contacto elegido → muestra formulario
@@ -1844,21 +1971,23 @@ function WhatsAppFloat() {
   // Fallback: si no hay contactos cargados, usar el número legacy de config
   const legacyNum = design.whatsapp_numero || config.whatsapp_flotante || config.whatsapp;
   const lista = contactos.length ? contactos : (legacyNum ? [{ id: 0, nombre: config.nombre_tienda || 'Atención', rol: 'WhatsApp', telefono: legacyNum, online: true, mensaje_default: design.whatsapp_mensaje || '' }] : []);
-  if (!lista.length) return null;
+  if (!lista.length && !iaActiva) return null;
 
   const enviar = async () => {
     if (!form.nombre.trim() || !form.telefono.trim()) return;
     // guardar lead
     api.createLead({ nombre: form.nombre, telefono: form.telefono, contacto_id: sel.id || null, contacto_nombre: sel.nombre, usuario_id: user?.id || null }).catch(() => {});
     // abrir WhatsApp con mensaje pre-armado
-    const saludo = sel.mensaje_default || `Hola ${sel.nombre}, soy ${form.nombre}. Quiero hacer una consulta.`;
+    const saludo = resumenIA ? `Hola ${sel.nombre}, soy ${form.nombre}. Consulté en la web por: ${resumenIA}` : (sel.mensaje_default || `Hola ${sel.nombre}, soy ${form.nombre}. Quiero hacer una consulta.`);
     window.open(waLink(sel.telefono, saludo), '_blank');
     setOpen(false); setSel(null);
   };
 
   return (
     <div className="wa-widget">
-      {open && (
+      {open && iaActiva && modo === 'chat' && <AsistenteChat onCerrar={() => setOpen(false)} onPersona={(r) => { setResumenIA(r); setSel(null); setModo('contactos'); }} pendiente={pendiente} onPendienteUsado={() => setPendiente('')} />}
+      {!open && iaActiva && <GloboAsistente onAbrir={(t) => { setModo('chat'); setPendiente(t); setOpen(true); }} />}
+      {open && (!iaActiva || modo === 'contactos') && (
         <div className="wa-panel">
           <div className="wa-panel-head">
             <div>
@@ -1868,6 +1997,8 @@ function WhatsAppFloat() {
             <button className="wa-panel-close" onClick={() => { setOpen(false); setSel(null); }}>✕</button>
           </div>
           <div className="wa-panel-body">
+            {iaActiva && !sel && <button className="wa-form-back" style={{ marginBottom: 8 }} onClick={() => setModo('chat')}>← Volver al chat</button>}
+            {!lista.length && <p className="wa-form-hint">No hay vendedores cargados para WhatsApp.</p>}
             {!sel ? (
               lista.map(c => (
                 <button key={c.id} className="wa-contact" onClick={() => setSel(c)}>
@@ -1896,7 +2027,7 @@ function WhatsAppFloat() {
           </div>
         </div>
       )}
-      <button className="wa-float" onClick={() => setOpen(!open)} title="Contacto">
+      <button className="wa-float" onClick={() => { if (!open) setModo('chat'); setOpen(!open); }} title={iaActiva ? 'Consultá stock y precio' : 'Contacto'}>
         <svg width="28" height="28" viewBox="0 0 24 24" fill="#fff"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>
       </button>
     </div>
