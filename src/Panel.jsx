@@ -2,7 +2,7 @@
 import { useState, useEffect, useRef, useMemo, useContext, Fragment } from 'react';
 import { createPortal } from 'react-dom';
 import * as api from './api';
-import { ChevronDown, Check, Store, Search, Trash2, ClipboardList, FlaskConical, Shield, CreditCard, Clock, Lock, Package, CheckCircle, Mail, MapPin, Globe, Tag, RefreshCw, Eye, Users, Wrench, Monitor, Smartphone, Camera, Bookmark, MessageCircle, AlertTriangle, Archive, BarChart3, DollarSign, FileText, History, Lightbulb, Printer, Receipt, Ticket, User, Wallet, XCircle, EyeOff, Ban, X, ChevronLeft, ChevronRight, ImagePlus, LayoutList, SquareKanban, ArrowLeft, Plus, Link2, Download, Layers, Info, Share2, Copy, ExternalLink, GraduationCap  } from 'lucide-react';
+import { ChevronDown, Check, Store, Search, Trash2, ClipboardList, FlaskConical, Shield, CreditCard, Clock, Lock, Package, CheckCircle, Mail, MapPin, Globe, Tag, RefreshCw, Eye, Users, Wrench, Monitor, Smartphone, Camera, Bookmark, MessageCircle, AlertTriangle, Archive, BarChart3, DollarSign, FileText, History, Lightbulb, Printer, Receipt, Ticket, User, Wallet, XCircle, EyeOff, Ban, X, ChevronLeft, ChevronRight, ImagePlus, LayoutList, SquareKanban, ArrowLeft, Plus, Link2, Download, Layers, Info, Share2, Copy, ExternalLink, GraduationCap, Bell } from 'lucide-react';
 import { AvisoSeccion, CARD_STYLES, Ctx, FONT_OPTIONS, ICON_MAP, Ico, ItemProd, RADIUS_STYLES, RedIcon, RenderIcon, SHADOW_STYLES, TEMA_KEYS, THEME_PRESETS, TextBar, applyDesignVars, codificarCarrito, ensureFont, faltaTxt, fmt, fmtARS, fmtPedido, fmtUSD, imagenesPopup, imgOpt, mostrarUsdSec, numOrden, productPath, redIconTipo, slugify, urlSegura, useCotizacionUsd, waIntl, waLink } from './App.jsx';
 
 // Escapa texto para el HTML que se arma a mano (ventanas de impresión): un nombre o nota con código no se ejecuta
@@ -620,6 +620,7 @@ function AdminPanel() {
   return (
     <div className="admin-layout">
       <VisorProductoPanel />
+      {puede('pedidos') && <AvisosCampana />}
       {/* Mobile hamburger bar */}
       <div className="admin-mobile-bar">
         <button className="admin-hamburger" onClick={() => setSidebarOpen(!sidebarOpen)}>
@@ -2045,6 +2046,103 @@ function PagoParcialInput({ total, pagosVenta, onAdd }) {
   );
 }
 
+// ── Avisos del panel (campana): reservas nuevas o por vencer, apartados tomados, clientes a avisar por WhatsApp ──
+// Suena y muestra una notificación del navegador con cada aviso nuevo, aunque el panel esté en otra pestaña.
+let _audioAvisos = null;
+function sonarAviso() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    _audioAvisos = _audioAvisos || new AC();
+    const ctx = _audioAvisos;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    [0, 0.18].forEach((t, k) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine'; o.frequency.value = k ? 1046 : 784;
+      g.gain.setValueAtTime(0.0001, ctx.currentTime + t);
+      g.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + t + 0.16);
+      o.connect(g); g.connect(ctx.destination); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.18);
+    });
+  } catch { /* sin audio */ }
+}
+function notificarNavegador(nuevos) {
+  try {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    const a = nuevos[0];
+    const titulo = nuevos.length > 1 ? `${nuevos.length} avisos nuevos` : a.titulo;
+    const cuerpo = nuevos.length > 1 ? nuevos.slice(0, 3).map(x => x.titulo).join(' · ') : (a.texto || '');
+    try { const n = new Notification(titulo, { body: cuerpo, tag: 'avisos-panel' }); n.onclick = () => { window.focus(); n.close(); }; }
+    catch { if (navigator.serviceWorker) navigator.serviceWorker.ready.then(reg => reg.showNotification(titulo, { body: cuerpo, tag: 'avisos-panel' })).catch(() => {}); }
+  } catch { /* sin notificaciones */ }
+}
+const haceTiempo = (f) => { const m = Math.round((Date.now() - new Date(f).getTime()) / 60000); if (m < 1) return 'recién'; if (m < 60) return `hace ${m} min`; const h = Math.round(m / 60); if (h < 24) return `hace ${h} h`; return new Date(f).toLocaleDateString('es-AR'); };
+const ICONO_AVISO = { reserva_nueva: Package, reserva_vence: Clock, reserva_vencida: XCircle, reserva_tomada: AlertTriangle, apartado_tomado: AlertTriangle, apartado_vence: Clock, espera: Users, espera_nueva: Users, espera_whatsapp: MessageCircle };
+function AvisosCampana() {
+  const { setAdminTab } = useContext(Ctx);
+  const [abierto, setAbierto] = useState(false);
+  const [data, setData] = useState({ avisos: [], no_leidos: 0 });
+  const [permiso, setPermiso] = useState(() => (typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'));
+  const ultimoRef = useRef(null); // el aviso más nuevo ya visto: suena solo con los que llegan después
+  const cargar = async () => {
+    try {
+      const r = await api.getAvisos();
+      const lista = r.avisos || [];
+      const max = lista.length ? lista[0].id : 0;
+      if (ultimoRef.current !== null && max > ultimoRef.current) {
+        const nuevos = lista.filter(a => a.id > ultimoRef.current && !a.leido);
+        if (nuevos.length) { sonarAviso(); notificarNavegador(nuevos); }
+      }
+      ultimoRef.current = Math.max(ultimoRef.current || 0, max);
+      setData({ avisos: lista, no_leidos: r.no_leidos || 0 });
+    } catch { /* se reintenta en el próximo ciclo */ }
+  };
+  useEffect(() => {
+    cargar();
+    const t = setInterval(cargar, 20000);
+    const vis = () => { if (!document.hidden) cargar(); };
+    // El navegador solo deja sonar después de un toque en la página: se prepara el audio con el primero
+    const prep = () => { try { const AC = window.AudioContext || window.webkitAudioContext; if (AC) { _audioAvisos = _audioAvisos || new AC(); _audioAvisos.resume().catch(() => {}); } } catch {} };
+    document.addEventListener('visibilitychange', vis);
+    document.addEventListener('pointerdown', prep, { once: true });
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', vis); document.removeEventListener('pointerdown', prep); };
+  }, []);
+  const leer = async (ids) => { try { await api.leerAvisos(ids); } catch {} cargar(); };
+  const abrir = (a) => {
+    if (!a.leido) leer([a.id]);
+    if (a.link) { window.open(a.link, '_blank', 'noopener'); return; }
+    setAbierto(false);
+    if (a.pedido_id) { window.__openPedido = a.pedido_id; setAdminTab('pedidos'); setTimeout(() => window.dispatchEvent(new Event('open-pedido')), 300); }
+    else if (/^apartado|^espera/.test(a.tipo)) setAdminTab('venta_manual');
+  };
+  const pedirPermiso = async () => { try { const r = await Notification.requestPermission(); setPermiso(r); if (r === 'granted') sonarAviso(); } catch {} };
+  return (
+    <div className="avisos-campana">
+      <button type="button" className={`avisos-btn${data.no_leidos ? ' con' : ''}`} onClick={() => setAbierto(!abierto)} aria-label="Avisos" title="Avisos">
+        <Bell size={18} />{data.no_leidos > 0 && <span className="avisos-badge">{data.no_leidos > 99 ? '99+' : data.no_leidos}</span>}
+      </button>
+      {abierto && (<>
+        <div className="avisos-fondo" onClick={() => setAbierto(false)} />
+        <div className="avisos-panel">
+          <div className="avisos-head"><b>Avisos</b>{data.no_leidos > 0 && <button type="button" onClick={() => leer(null)}>Marcar todo como leído</button>}</div>
+          {permiso === 'default' && <button type="button" className="avisos-permiso" onClick={pedirPermiso}><Bell size={14} /> Activar notificaciones en este dispositivo</button>}
+          {permiso === 'denied' && <div className="avisos-nota">Las notificaciones están bloqueadas en este navegador. Habilitalas desde el candado de la barra de direcciones.</div>}
+          <div className="avisos-lista">
+            {data.avisos.length === 0 ? <div className="avisos-vacio">No hay avisos.</div> : data.avisos.map(a => {
+              const Ic = ICONO_AVISO[a.tipo] || Bell;
+              return (
+                <button type="button" key={a.id} className={`aviso-item t-${a.tipo}${a.leido ? '' : ' nuevo'}`} onClick={() => abrir(a)}>
+                  <span className="aviso-ico"><Ic size={16} /></span>
+                  <span className="aviso-txt"><b>{a.titulo}</b>{a.texto && <small>{a.texto}</small>}<em>{haceTiempo(a.creado_at)}{a.link ? ' · Tocá para abrir WhatsApp' : ''}</em></span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </>)}
+    </div>
+  );
+}
+
 function AdminVentaManual() {
   const { secciones, toast, miPlan, user } = useContext(Ctx);
   const pdvLector = user?.es_owner || (miPlan?.features?.pdv === 'lector') || !miPlan?.features; // lector de código solo Full
@@ -2065,11 +2163,73 @@ function AdminVentaManual() {
   const [credsNuevoCliente, setCredsNuevoCliente] = useState(null);
   const [pagosVenta, setPagosVenta] = useState([]); // pagos parciales de la venta de mostrador
   const [pagoParcial, setPagoParcial] = useState(false); // si activa, la venta no es "todo pagado"
+  const [estadoAp, setEstadoAp] = useState({}); // apartados por producto: el mío, el de otros vendedores, reservas web, lista de espera
+  const [conflicto, setConflicto] = useState(null); // { p, qty, info, onOk }: alguien más lo tiene
+  const [ahora, setAhora] = useState(Date.now());
   const searchTimer = useRef(null);
   const clienteTimer = useRef(null);
   const scanInputRef = useRef(null);
 
   useEffect(() => { if (secciones.length && !seccionId) setSeccionId(secciones[0].id); }, [secciones]);
+  useEffect(() => { const t = setInterval(() => setAhora(Date.now()), 30000); return () => clearInterval(t); }, []);
+  // Al entrar: lo que quedó apartado de antes (se cerró la pestaña, se cambió de pantalla) vuelve al carrito
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      try {
+        const ms = await api.apartadosMios();
+        if (!vivo || !Array.isArray(ms) || !ms.length) return;
+        const pr = await preciosParaCliente(ms.map(m => m.id), null);
+        if (!vivo) return;
+        setItems(prev => prev.length ? prev : ms.map(m => {
+          const n = { ...m, qty: Number(m.apartado_cantidad) || 1, _lista: pr[m.id] ? pr[m.id].precio : (Number(m.precio_base) || 0), _eft: pr[m.id] ? pr[m.id].precio_eft : (Number(m.precio_eft) || 0) };
+          return { ...n, precio_unitario: precioSegunPago(n, metodoPago) };
+        }));
+        toast(`Recuperamos ${ms.length === 1 ? '1 producto que tenías apartado' : `${ms.length} productos que tenías apartados`}`);
+      } catch { /* sin apartados */ }
+    })();
+    return () => { vivo = false; };
+  }, []);
+  // Estado de los apartados (carrito y resultados de búsqueda), cada 20 segundos
+  const idsEstado = [...new Set([...items.map(i => i.id), ...resultados.map(r => r.id)])].slice(0, 100);
+  const claveEstado = idsEstado.join(',');
+  useEffect(() => {
+    if (!idsEstado.length) return;
+    let vivo = true;
+    const cargar = () => api.apartadosEstado(idsEstado).then(r => { if (vivo) setEstadoAp(r || {}); }).catch(() => {});
+    cargar();
+    const t = setInterval(cargar, 20000);
+    return () => { vivo = false; clearInterval(t); };
+  }, [claveEstado]);
+  const sinTope = (p) => !!(p.permitir_sin_stock || p.es_digital || p.es_preventa);
+  const minRest = (v) => Math.max(0, Math.ceil((new Date(v).getTime() - Math.max(ahora, Date.now())) / 60000));
+  const horaCorta = (v) => new Date(v).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
+  const marcarMio = (pid, mio) => setEstadoAp(prev => ({ ...prev, [pid]: { otros: [], reservas: [], espera: 0, en_lista: 0, ...(prev[pid] || {}), mio, perdido: null } }));
+  // Aparta en el servidor lo que hay en el carrito: si otro vendedor o una reserva web lo tiene, pregunta qué hacer
+  const apartarUI = async (p, qty, onOk, extra = {}) => {
+    if (sinTope(p)) { if (onOk) onOk(); return true; }
+    try {
+      const r = await api.apartar(p.id, qty, extra);
+      marcarMio(p.id, qty > 0 ? { cantidad: qty, vence_at: r.vence_at } : null);
+      if (r.tomado) toast('Listo: lo tomaste (al otro vendedor le llegó un aviso)');
+      if (onOk) onOk();
+      return true;
+    } catch (e) {
+      if (e.status === 409 && e.data && e.data.conflicto) { setConflicto({ p, qty, info: e.data, onOk }); return false; }
+      toast(e.message, 'error'); return false;
+    }
+  };
+  const tomarIgual = async () => { const c = conflicto; setConflicto(null); await apartarUI(c.p, c.qty, c.onOk, { tomar: true }); };
+  const venderDeReserva = async (r) => {
+    const c = conflicto; setConflicto(null);
+    try {
+      const x = await api.tomarReserva(c.p.id, r.pedido_id);
+      marcarMio(c.p.id, { cantidad: x.cantidad, vence_at: x.vence_at });
+      const n = `#${String(r.pedido_id).padStart(4, '0')}`;
+      toast(x.reserva_cancelada ? `Listo. La reserva ${n} quedó cancelada y al cliente se le avisó` : `Listo. Se sacó de la reserva ${n} y al cliente se le avisó`);
+      if (c.onOk) c.onOk();
+    } catch (e) { toast(e.message, 'error'); }
+  };
 
   const buscarCliente = (q) => {
     setBusqCliente(q);
@@ -2138,33 +2298,37 @@ function AdminVentaManual() {
   };
 
   const agregar = async (p) => {
-    const stockMax = (p.permitir_sin_stock || p.es_digital || p.es_preventa) ? Infinity : Number(p.stock || 0);
     const actual = items.find(i => i.id === p.id);
     const yaLleva = actual ? actual.qty : 0;
-    if (yaLleva + 1 > stockMax) { toast(`Sin stock suficiente de "${p.nombre || p.modelo}" (disponible: ${stockMax})`, 'error'); return; }
     setBusq(''); setResultados([]);
     const sumarUno = (prev) => prev.map(i => i.id === p.id ? { ...i, qty: i.qty + 1 } : i);
-    if (actual) { setItems(sumarUno); return; }
+    // El stock lo controla el servidor al apartar (sabe lo que tienen otros puntos de venta y las reservas web)
+    if (actual) { await apartarUI(p, yaLleva + 1, () => setItems(sumarUno)); return; }
     // Precio con el descuento que le toca (promo programada, oferta y, si ya elegiste cliente, su lista/revendedor)
     // _lista = precio normal (transferencia); _eft = precio en efectivo de la regla de su categoría
     const pr = (await preciosParaCliente([p.id], cliente?.id))[p.id];
     const nuevo = { ...p, qty: 1, _lista: pr ? pr.precio : (Number(p.precio_base) || 0), _eft: pr ? pr.precio_eft : (Number(p.precio_eft) || 0) };
     nuevo.precio_unitario = precioSegunPago(nuevo, metodoPago);
-    setItems(prev => prev.some(i => i.id === p.id) ? sumarUno(prev) : [...prev, nuevo]);
+    await apartarUI(p, 1, () => setItems(prev => prev.some(i => i.id === p.id) ? sumarUno(prev) : [...prev, nuevo]));
   };
   // Productos con precio en efectivo propio: cobrando en efectivo van a ese precio, con otro medio al de lista (transferencia)
   function eftItem(i) { const e = Number(i._eft) || 0; return e > 0 && e < (Number(i._lista) || 0) ? e : 0; }
   function precioSegunPago(i, metodo) { if (i._lista == null) return i.precio_unitario; return metodo === 'efectivo' && eftItem(i) ? eftItem(i) : Number(i._lista) || 0; }
   useEffect(() => { setItems(prev => prev.map(i => i._precioManual ? i : { ...i, precio_unitario: precioSegunPago(i, metodoPago) })); }, [metodoPago]);
-  const setQty = (id, qty) => setItems(items.map(i => {
-    if (i.id !== id) return i;
-    const stockMax = (i.permitir_sin_stock || i.es_digital || i.es_preventa) ? Infinity : Number(i.stock || 0);
-    let q = Math.max(1, qty);
-    if (q > stockMax) { toast(`Solo hay ${stockMax} en stock de "${i.nombre || i.modelo}"`, 'error'); q = stockMax; }
-    return { ...i, qty: q };
-  }));
+  const setQty = async (id, qty) => {
+    const it = items.find(i => i.id === id); if (!it) return;
+    const q = Math.max(1, Number(qty) || 1);
+    if (q === it.qty) return;
+    await apartarUI(it, q, () => setItems(prev => prev.map(i => i.id === id ? { ...i, qty: q } : i)));
+  };
   const setPrecio = (id, precio) => setItems(items.map(i => i.id === id ? { ...i, precio_unitario: precio, _precioManual: true } : i));
-  const quitar = (id) => setItems(items.filter(i => i.id !== id));
+  const quitar = (id) => {
+    const it = items.find(i => i.id === id);
+    setItems(prev => prev.filter(i => i.id !== id));
+    setEstadoAp(prev => { const n = { ...prev }; delete n[id]; return n; });
+    if (it && !sinTope(it)) api.apartar(id, 0).catch(() => {}); // se libera para la web y los otros puntos de venta
+  };
+  const vaciar = () => { setItems([]); setEstadoAp({}); api.liberarApartados().catch(() => {}); };
   // Al elegir o quitar el cliente se recalculan los precios con su lista/descuento (menos los que cambiaste a mano)
   useEffect(() => {
     const ids = items.filter(i => !i._precioManual).map(i => i.id);
@@ -2196,7 +2360,7 @@ function AdminVentaManual() {
         items: items.map(i => ({ producto_id: i.id, categoria: i.categoria, modelo: i.modelo, nombre_producto: i.nombre || i.modelo, cantidad: i.qty, precio_unitario: i.precio_unitario, precio_base: i.precio_base }))
       });
       toast(cliente ? `¡Venta registrada a ${cliente.nombre}!` : '¡Venta registrada! Stock descontado.');
-      setItems([]); setNotas(''); setScanCam(false); setCliente(null); setPagosVenta([]); setPagoParcial(false);
+      setItems([]); setEstadoAp({}); setNotas(''); setScanCam(false); setCliente(null); setPagosVenta([]); setPagoParcial(false);
     } catch (e) { toast(e.message, 'error'); }
     setSaving(false);
   };
@@ -2278,6 +2442,12 @@ function AdminVentaManual() {
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div className="nombre-2l" title={p.nombre || p.modelo}>{p.nombre || p.modelo} <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>({p.categoria})</span></div>
                   {p.seccion_nombre && <div style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 4 }}><span style={{ width: 8, height: 8, borderRadius: '50%', background: p.seccion_color || '#888', display: 'inline-block' }}></span>{p.seccion_nombre}</div>}
+                  {(() => { const e = estadoAp[p.id]; if (!e || (!e.otros?.length && !e.reservas?.length && !e.mio)) return null; return (
+                    <div className="ap-chips">
+                      {e.mio && <span className="ap-chip ok">En tu carrito</span>}
+                      {e.otros?.length > 0 && <span className="ap-chip warn"><Clock size={11} /> En prueba: {e.otros.map(o => o.usuario_nombre || 'otro vendedor').join(', ')}</span>}
+                      {e.reservas?.length > 0 && <span className="ap-chip info"><Package size={11} /> Reservado web {e.reservas.map(r => `#${String(r.pedido_id).padStart(4, '0')}`).join(', ')}</span>}
+                    </div>); })()}
                 </div>
                 <div style={{ textAlign: 'right', flexShrink: 0 }}>
                   {Number(p.precio_eft) > 0 && Number(p.precio_eft) < Number(p.precio_base)
@@ -2325,7 +2495,14 @@ function AdminVentaManual() {
             {items.map(i => (
               <tr key={i.id}>
                 <td><ItemProd id={i.id} nombre={i.nombre || i.modelo} imagen={i.imagen} tam={36} />
-                  {eftItem(i) > 0 && <div className="pos-dual" style={{ marginTop: 3 }}><span className={metodoPago === 'efectivo' ? 'on' : ''}>EFT <b>{fmtARS(eftItem(i))}</b></span> · <span className={metodoPago !== 'efectivo' ? 'on' : ''}>TRANSF <b>{fmtARS(i._lista)}</b></span></div>}</td>
+                  {eftItem(i) > 0 && <div className="pos-dual" style={{ marginTop: 3 }}><span className={metodoPago === 'efectivo' ? 'on' : ''}>EFT <b>{fmtARS(eftItem(i))}</b></span> · <span className={metodoPago !== 'efectivo' ? 'on' : ''}>TRANSF <b>{fmtARS(i._lista)}</b></span></div>}
+                  {!sinTope(i) && (() => { const e = estadoAp[i.id] || {}; const m = e.mio ? minRest(e.mio.vence_at) : 0; return (
+                    <div className="ap-chips">
+                      {e.mio ? <span className={`ap-chip ${m <= 3 ? 'urg' : 'ok'}`}><Clock size={11} /> Apartado · {m} min <button type="button" onClick={() => apartarUI(i, i.qty)}>Renovar</button></span>
+                        : e.perdido?.estado === 'tomado' ? <span className="ap-chip mal"><AlertTriangle size={11} /> Te lo tomó {e.perdido.por || 'otro vendedor'} <button type="button" onClick={() => apartarUI(i, i.qty)}>Volver a apartar</button></span>
+                        : e.perdido ? <span className="ap-chip urg"><Clock size={11} /> Apartado vencido <button type="button" onClick={() => apartarUI(i, i.qty)}>Apartar de nuevo</button></span> : null}
+                      {e.en_lista > 0 && <span className="ap-chip info"><Users size={11} /> {e.en_lista === 1 ? '1 cliente lo espera en la web' : `${e.en_lista} clientes lo esperan en la web`}</span>}
+                    </div>); })()}</td>
                 <td><input type="number" value={i.qty} onChange={e => setQty(i.id, Number(e.target.value))} style={{ width: 60 }} /></td>
                 <td><input type="number" value={i.precio_unitario} onChange={e => setPrecio(i.id, Number(e.target.value))} style={{ width: 90 }} /></td>
                 <td style={{ fontWeight: 700 }}>{fmtARS(i.precio_unitario * i.qty)}</td>
@@ -2334,6 +2511,37 @@ function AdminVentaManual() {
             ))}
           </tbody>
         </table>
+      )}
+
+      {items.length > 0 && <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Lo que está en el carrito queda apartado 20 minutos: nadie más lo puede vender (ni en la web ni en otro punto de venta).</span>
+        <button type="button" className="btn btn-outline btn-sm" onClick={vaciar}>Vaciar y liberar</button>
+      </div>}
+
+      {conflicto && (
+        <div className="modal-overlay" onClick={() => setConflicto(null)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 460 }}>
+            <div className="modal-header"><span className="modal-title">{conflicto.p.nombre || conflicto.p.modelo}</span><button className="modal-close" onClick={() => setConflicto(null)}>✕</button></div>
+            <div className="modal-body">
+              <p style={{ marginBottom: 10 }}>{conflicto.info.error}. Stock: <b>{conflicto.info.stock}</b> · libre: <b>{conflicto.info.disponible}</b>.</p>
+              {conflicto.info.otros?.length > 0 && <div className="ap-conf-lista">
+                {conflicto.info.otros.map((o, k) => <div key={k}><Clock size={13} /> <b>{o.usuario_nombre || 'Otro vendedor'}</b> lo tiene en prueba ({o.cantidad}) desde las {horaCorta(o.desde)}</div>)}
+              </div>}
+              {conflicto.info.puede_tomar && <button type="button" className="btn btn-primary" style={{ width: '100%', marginTop: 10 }} onClick={tomarIgual}>Tomarlo igual (le llega un aviso)</button>}
+              {conflicto.info.reservas?.length > 0 && <div style={{ marginTop: 14 }}>
+                <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>Reservado por clientes de la web (sin pagar):</div>
+                {conflicto.info.reservas.map(r => (
+                  <div key={r.pedido_id} className="ap-conf-res">
+                    <span>#{String(r.pedido_id).padStart(4, '0')} · {r.cliente || 'Cliente'} · {r.vence_at ? `vence ${horaCorta(r.vence_at)}` : 'sin límite'}</span>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => venderDeReserva(r)}>Vender esta unidad</button>
+                  </div>
+                ))}
+                <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>Se saca de su reserva (si era lo único, la reserva se cancela). Al cliente le llega un aviso de disculpas y queda primero en la lista de espera.</p>
+              </div>}
+              <button type="button" className="btn btn-outline" style={{ width: '100%', marginTop: 12 }} onClick={() => setConflicto(null)}>Cancelar</button>
+            </div>
+          </div>
+        </div>
       )}
 
       <textarea value={notas} onChange={e => setNotas(e.target.value)} placeholder="Notas (opcional)" rows={2} style={{ width: '100%', marginBottom: 12 }} />

@@ -380,7 +380,16 @@ export async function refreshToken() { return f('/api/refresh-token', { method: 
 export async function otpIniciar(password) { return f('/api/me/otp/iniciar', { method: 'POST', body: JSON.stringify({ password }) }); }
 export async function otpConfirmar(codigo) { return f('/api/me/otp/confirmar', { method: 'POST', body: JSON.stringify({ codigo }) }); }
 export async function otpDesactivar(password) { return f('/api/me/otp', { method: 'PUT', body: JSON.stringify({ activo: false, password }) }); }
-export async function notificarStock(productoId, { email, telefono, canal } = {}) { return f('/api/notificar-stock', { method: 'POST', body: JSON.stringify({ producto_id: productoId, email, telefono, canal }) }); }
+export async function notificarStock(productoId, { email, telefono, canal, motivo } = {}) { return f('/api/notificar-stock', { method: 'POST', body: JSON.stringify({ producto_id: productoId, email, telefono, canal, motivo }) }); }
+// Punto de venta: apartados del mostrador (lo que está en el carrito nadie más lo puede vender)
+export async function apartar(productoId, cantidad, extra = {}) { return f('/api/apartados', { method: 'POST', body: JSON.stringify({ producto_id: productoId, cantidad, ...extra }) }); }
+export async function apartadosMios() { return f('/api/apartados/mios'); }
+export async function apartadosEstado(ids) { return f(`/api/apartados/estado?ids=${ids.join(',')}`); }
+export async function liberarApartados() { return f('/api/apartados/liberar-todos', { method: 'POST', body: '{}' }); }
+export async function tomarReserva(productoId, pedidoId) { return f('/api/apartados/tomar-reserva', { method: 'POST', body: JSON.stringify({ producto_id: productoId, pedido_id: pedidoId }) }); }
+// Avisos del panel (campana)
+export async function getAvisos() { return f('/api/avisos'); }
+export async function leerAvisos(ids) { return f('/api/avisos/leer', { method: 'POST', body: JSON.stringify(ids ? { ids } : {}) }); }
 export async function getPreventa(seccion_id) { return f(`/api/productos/preventa${seccion_id && seccion_id !== 'all' ? `?seccion_id=${seccion_id}` : ''}`); }
 export async function recibirPreventa(id, cantidad) { return f(`/api/productos/${id}/recibir-preventa`, { method: 'POST', body: JSON.stringify(cantidad !== undefined ? { cantidad } : {}) }); }
 export async function getReservadoReal(id) { return f(`/api/productos/${id}/reservado-real`); }

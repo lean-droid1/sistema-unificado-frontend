@@ -1802,15 +1802,16 @@ function NotifyStockModal() {
   if (!notifyProduct) return null;
   const p = notifyProduct;
   const enviar = async () => {
-    if (canal === 'whatsapp') { const t = tel.replace(/\D/g, ''); if (t.length < 10) { toast('Escribí tu WhatsApp con código de área (10 dígitos, ej: 1123456789)', 'error'); return; } try { await api.notificarStock(p.id, { telefono: t, canal: 'whatsapp' }); toast('¡Listo! Te avisamos por WhatsApp'); setNotifyProduct(null); } catch (err) { toast(err.message, 'error'); } }
-    else { if (!email.includes('@')) { toast('Escribí un email válido', 'error'); return; } try { await api.notificarStock(p.id, { email, canal: 'email' }); toast('¡Listo! Te avisamos por email'); setNotifyProduct(null); } catch (err) { toast(err.message, 'error'); } }
+    const motivo = p.en_prueba > 0 ? 'apartado' : 'stock';
+    if (canal === 'whatsapp') { const t = tel.replace(/\D/g, ''); if (t.length < 10) { toast('Escribí tu WhatsApp con código de área (10 dígitos, ej: 1123456789)', 'error'); return; } try { await api.notificarStock(p.id, { telefono: t, canal: 'whatsapp', motivo }); toast('¡Listo! Te avisamos por WhatsApp'); setNotifyProduct(null); } catch (err) { toast(err.message, 'error'); } }
+    else { if (!email.includes('@')) { toast('Escribí un email válido', 'error'); return; } try { await api.notificarStock(p.id, { email, canal: 'email', motivo }); toast('¡Listo! Te avisamos por email'); setNotifyProduct(null); } catch (err) { toast(err.message, 'error'); } }
   };
   return (
     <div className="modal-overlay" onClick={() => setNotifyProduct(null)}>
       <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 380 }}>
-        <div className="modal-header"><span className="modal-title">Avisame cuando llegue</span><button className="modal-close" onClick={() => setNotifyProduct(null)}>✕</button></div>
+        <div className="modal-header"><span className="modal-title">{p.en_prueba > 0 ? 'Avisame si se libera' : 'Avisame cuando llegue'}</span><button className="modal-close" onClick={() => setNotifyProduct(null)}>✕</button></div>
         <div className="modal-body">
-          <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 12 }}>Te avisamos apenas vuelva <b>{p.nombre || p.modelo}</b>. ¿Cómo preferís que te contactemos?</p>
+          <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 12 }}>{p.en_prueba > 0 ? <>Ahora mismo están probando <b>{p.nombre || p.modelo}</b> en el local. Si no se lo llevan, te avisamos al instante y te lo guardamos unos minutos.</> : <>Te avisamos apenas vuelva <b>{p.nombre || p.modelo}</b>.</>} ¿Cómo preferís que te contactemos?</p>
           <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
             <button className={`btn ${canal === 'whatsapp' ? 'btn-success' : 'btn-outline'}`} onClick={() => setCanal('whatsapp')} style={{ flex: 1 }}><Smartphone size={15} style={{ verticalAlign: '-2px' }} /> WhatsApp</button>
             <button className={`btn ${canal === 'email' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setCanal('email')} style={{ flex: 1 }}><Mail size={15} style={{ verticalAlign: '-2px' }} /> Email</button>
@@ -2493,7 +2494,7 @@ function TarjetaProducto({ p, secId, usd }) {
           {soloRetiro && <span className="pbadge pbadge-retiro" title="No se envía: solo retiro en el local"><Store size={10} strokeWidth={2.5} /> Solo en el local</span>}
           {esNuevo && !pr.pct && !p.es_preventa && <span className="pbadge pbadge-nuevo">Nuevo</span>}
         </div>
-        {agotado && <div className="sin-stock-overlay">SIN STOCK</div>}
+        {agotado && <div className="sin-stock-overlay">{p.en_prueba > 0 ? 'EN PRUEBA EN EL LOCAL' : 'SIN STOCK'}</div>}
         <button type="button" className="tp-quick" onClick={e => { e.stopPropagation(); setVistaRapida({ ...p, seccion_id: sid }); }} aria-label="Vista rápida"><Eye size={15} /><span>Vista rápida</span></button>
       </div>
       <button type="button" className={`card-fav${esFav ? ' active' : ''}`} onClick={e => { e.stopPropagation(); toggleFav(p.id); }} aria-label={esFav ? 'Quitar de favoritos' : 'Agregar a favoritos'}><Ico n="heart" s={16} fill={esFav} /></button>
@@ -2602,7 +2603,7 @@ function VistaRapida({ producto, onClose }) {
           {p.descripcion && <p className="vr-desc">{String(p.descripcion).slice(0, 320)}{String(p.descripcion).length > 320 ? '…' : ''}</p>}
           <div className="vr-acciones">
             {p.usa_variantes || p.es_preventa ? <button type="button" className="btn btn-primary vr-btn" onClick={verFicha}>{p.es_preventa ? 'Ver preventa' : 'Elegir opciones'}</button>
-              : agotado ? <button type="button" className="btn btn-outline vr-btn" onClick={() => { onClose(); setNotifyProduct(p); }}><Bell size={15} /> Avisame cuando llegue</button>
+              : agotado ? <button type="button" className="btn btn-outline vr-btn" onClick={() => { onClose(); setNotifyProduct(p); }}><Bell size={15} /> {p.en_prueba > 0 ? 'Avisame si se libera' : 'Avisame cuando llegue'}</button>
               : <>
                 <div className="vr-qty">
                   <button type="button" onClick={() => setQty(q => Math.max(1, q - 1))} aria-label="Uno menos"><Minus size={16} /></button>
@@ -4919,7 +4920,8 @@ function ProductDetailPage() {
             );
           })() : sinStock ? (
             <div>
-              <div className="pdp-nostock">SIN STOCK</div>
+              <div className="pdp-nostock">{p.en_prueba > 0 ? 'EN PRUEBA EN EL LOCAL' : 'SIN STOCK'}</div>
+              {p.en_prueba > 0 && <p className="pdp-enprueba">Ahora mismo lo está probando un cliente en el local. Si no se lo lleva, se libera: dejanos tu contacto y te avisamos al instante.</p>}
               {showNotify ? (
                 <div>
                   <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
@@ -4931,13 +4933,13 @@ function ProductDetailPage() {
                       ? <input placeholder="Tu WhatsApp" value={notifyTel} onChange={e => setNotifyTel(e.target.value)} style={{ flex: 1 }} />
                       : <input placeholder="Tu email" value={notifyEmail} onChange={e => setNotifyEmail(e.target.value)} style={{ flex: 1 }} />}
                     <button className="btn btn-primary" onClick={async () => {
-                      if (notifyCanal === 'whatsapp') { const tel = notifyTel.replace(/\D/g, ''); if (tel.length < 10) { toast('Escribí tu WhatsApp con código de área (10 dígitos)', 'error'); return; } try { await api.notificarStock(p.id, { telefono: tel, canal: 'whatsapp' }); toast('¡Listo! Te avisamos por WhatsApp'); setShowNotify(false); } catch (err) { toast(err.message, 'error'); } }
-                      else { if (!notifyEmail.includes('@')) { toast('Poné un email válido', 'error'); return; } try { await api.notificarStock(p.id, { email: notifyEmail, canal: 'email' }); toast('Te avisamos por email'); setShowNotify(false); } catch (err) { toast(err.message, 'error'); } }
+                      if (notifyCanal === 'whatsapp') { const tel = notifyTel.replace(/\D/g, ''); if (tel.length < 10) { toast('Escribí tu WhatsApp con código de área (10 dígitos)', 'error'); return; } try { await api.notificarStock(p.id, { telefono: tel, canal: 'whatsapp', motivo: p.en_prueba > 0 ? 'apartado' : 'stock' }); toast('¡Listo! Te avisamos por WhatsApp'); setShowNotify(false); } catch (err) { toast(err.message, 'error'); } }
+                      else { if (!notifyEmail.includes('@')) { toast('Poné un email válido', 'error'); return; } try { await api.notificarStock(p.id, { email: notifyEmail, canal: 'email', motivo: p.en_prueba > 0 ? 'apartado' : 'stock' }); toast('Te avisamos por email'); setShowNotify(false); } catch (err) { toast(err.message, 'error'); } }
                     }}>Avisar</button>
                   </div>
                 </div>
               ) : (
-                <button className="btn btn-outline" onClick={() => setShowNotify(true)} style={{ width: '100%' }}><Bell size={15} style={{ verticalAlign: '-2px' }} /> Avisame cuando llegue</button>
+                <button className="btn btn-outline" onClick={() => setShowNotify(true)} style={{ width: '100%' }}><Bell size={15} style={{ verticalAlign: '-2px' }} /> {p.en_prueba > 0 ? 'Avisame si se libera' : 'Avisame cuando llegue'}</button>
               )}
             </div>
           ) : (
