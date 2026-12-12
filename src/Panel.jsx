@@ -496,7 +496,7 @@ function AdminPanel() {
     venta_manual: 'pedidos', caja: 'stats', ia_consultas: 'stats',
     cupones: 'config', promociones: 'config', carritos: 'stats',
     leads: 'stats', analytics: 'config',
-    productos: 'productos', categorias: 'productos', lista_compartir: 'productos', listas: 'listas', costo_proveedor: 'config',
+    productos: 'productos', categorias: 'productos', lista_compartir: 'productos', reponer: 'productos', listas: 'listas', costo_proveedor: 'config',
     usuarios: 'usuarios', profes: 'usuarios',
     tiendas: 'config', envios: 'config',
     diseno: 'config',
@@ -523,6 +523,7 @@ function AdminPanel() {
       { id: 'listas', label: 'Listas de precio' },
       { id: 'lista_compartir', label: 'Lista para compartir' },
       { id: 'stock', label: 'Stock' },
+      { id: 'reponer', label: 'Reponer' },
       { id: 'costo_proveedor', label: 'Costo proveedor' },
     ]},
     { id: 'clientes_grp', label: 'Clientes', icon: 'users', items: [
@@ -688,6 +689,7 @@ function AdminPanel() {
         {adminTab === 'listas' && <AdminListas />}
         {adminTab === 'categorias' && <AdminCategorias />}
         {adminTab === 'lista_compartir' && <AdminListaCompartir />}
+        {adminTab === 'reponer' && <AdminReponer />}
         {adminTab === 'cupones' && <AdminCupones />}
         {adminTab === 'promociones' && <AdminPromociones />}
         {adminTab === 'carritos' && <AdminCarritosAbandonados />}
@@ -2080,7 +2082,7 @@ function notificarNavegador(nuevos) {
   } catch { /* sin notificaciones */ }
 }
 const haceTiempo = (f) => { const m = Math.round((Date.now() - new Date(f).getTime()) / 60000); if (m < 1) return 'recién'; if (m < 60) return `hace ${m} min`; const h = Math.round(m / 60); if (h < 24) return `hace ${h} h`; return new Date(f).toLocaleDateString('es-AR'); };
-const ICONO_AVISO = { reserva_nueva: Package, reserva_vence: Clock, reserva_vencida: XCircle, reserva_tomada: AlertTriangle, apartado_tomado: AlertTriangle, apartado_vence: Clock, espera: Users, espera_nueva: Users, espera_whatsapp: MessageCircle };
+const ICONO_AVISO = { reponer: AlertTriangle, reserva_nueva: Package, reserva_vence: Clock, reserva_vencida: XCircle, reserva_tomada: AlertTriangle, apartado_tomado: AlertTriangle, apartado_vence: Clock, espera: Users, espera_nueva: Users, espera_whatsapp: MessageCircle };
 function AvisosCampana() {
   const { setAdminTab } = useContext(Ctx);
   const [abierto, setAbierto] = useState(false);
@@ -2117,6 +2119,7 @@ function AvisosCampana() {
     setAbierto(false);
     if (a.pedido_id) { window.__openPedido = a.pedido_id; setAdminTab('pedidos'); setTimeout(() => window.dispatchEvent(new Event('open-pedido')), 300); }
     else if (/^apartado|^espera/.test(a.tipo)) setAdminTab('venta_manual');
+    else if (a.tipo === 'reponer') setAdminTab('reponer');
   };
   const pedirPermiso = async () => { try { const r = await Notification.requestPermission(); setPermiso(r); if (r === 'granted') sonarAviso(); } catch {} };
   // La campana va en la barra de arriba, junto al carrito (si no está ese lugar, queda flotando)
@@ -8403,6 +8406,154 @@ function AdminListaCompartir() {
           {imgs.length > 1 && <p style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 6 }}>Como la lista es larga, quedó en {imgs.length} imágenes. Para los estados subilas en orden.</p>}
         </div>
       </>)}
+    </div>
+  );
+}
+
+// ── Reponer: qué se vende, cuánto queda, para cuántos días alcanza y cuánto pedir (con lo que piden en el chat) ──
+const codProv = (sku) => String(sku || '').replace(/^REP-/i, '');
+function AdminReponer() {
+  const { toast, secciones, setAdminTab } = useContext(Ctx);
+  const [catsPorSec, setCatsPorSec] = useState({});
+  const [sel, setSel] = useState(() => { try { return JSON.parse(localStorage.getItem('gm_reponer_cats') || '[]'); } catch { return []; } });
+  const [dias, setDias] = useState(30);
+  const [cobertura, setCobertura] = useState(() => Number(localStorage.getItem('gm_reponer_cob')) || 15);
+  const [todos, setTodos] = useState(false);
+  const [d, setD] = useState(null);
+  const [cargando, setCargando] = useState(false);
+  const [pedir, setPedir] = useState({}); // id -> cantidad elegida
+  const [marcasOff, setMarcasOff] = useState([]);
+  const [proveedor, setProveedor] = useState(() => localStorage.getItem('gm_reponer_prov') || '');
+  const [msg, setMsg] = useState('');
+  const [alerta, setAlerta] = useState({ on: false, dias: 5 });
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      const out = {};
+      for (const s of (secciones || [])) {
+        try { const r = await api.getCategoriasAdmin(s.id); out[s.id] = (Array.isArray(r) ? r : []).filter(x => (Number(x.cantidad) || 0) > 0).map(x => ({ nombre: x.nombre, n: Number(x.cantidad) || 0 })); } catch { out[s.id] = []; }
+      }
+      if (vivo) setCatsPorSec(out);
+    })();
+    api.getConfig().then(c => { if (vivo && c) setAlerta({ on: c.reponer_alerta === 'true', dias: Number(c.reponer_alerta_dias) || 5 }); }).catch(() => {});
+    return () => { vivo = false; };
+  }, [secciones && secciones.length]);
+  const toggle = (k) => setSel(s => s.includes(k) ? s.filter(x => x !== k) : [...s, k]);
+  const cargar = async () => {
+    if (!sel.length) { toast('Tildá al menos una categoría', 'warning'); return; }
+    try { localStorage.setItem('gm_reponer_cats', JSON.stringify(sel)); localStorage.setItem('gm_reponer_cob', String(cobertura)); } catch {}
+    setCargando(true); setMsg('');
+    try { setD(await api.reposicion(sel, dias)); setPedir({}); } catch (e) { toast(e.message, 'error'); }
+    setCargando(false);
+  };
+  useEffect(() => { if (sel.length) cargar(); }, [dias]);
+  // Cálculo por producto (se recalcula al cambiar los días de cobertura)
+  const filas = (d?.productos || []).map(p => {
+    const ritmo = p.vendidos / (d.dias || 30);
+    const alcanza = ritmo > 0 ? p.stock / ritmo : null;
+    const sugerido = Math.max(0, Math.ceil(ritmo * cobertura) - p.stock, p.stock_minimo > 0 ? p.stock_minimo - p.stock : 0, p.consultas_sin_stock > 0 && p.stock <= 0 && !p.vendidos ? 1 : 0);
+    const urg = p.stock <= 0 && (p.vendidos > 0 || p.consultas_sin_stock > 0) ? 0 : alcanza != null && alcanza < 7 ? 1 : alcanza != null && alcanza < cobertura ? 2 : 3;
+    return { ...p, ritmo, alcanza, sugerido, urg, cant: pedir[p.id] !== undefined ? pedir[p.id] : sugerido };
+  }).filter(p => !marcasOff.includes(p.marca || 'Otras'))
+    .filter(p => todos || p.vendidos > 0 || p.consultas_sin_stock > 0 || (p.stock_minimo > 0 && p.stock <= p.stock_minimo))
+    .sort((a, b) => a.urg - b.urg || (a.alcanza ?? 9999) - (b.alcanza ?? 9999) || b.vendidos - a.vendidos || b.consultas_sin_stock - a.consultas_sin_stock);
+  const marcasDe = [...new Set((d?.productos || []).map(p => p.marca || 'Otras'))].sort((a, b) => a.localeCompare(b));
+  const aPedir = filas.filter(p => Number(p.cant) > 0);
+  const unidades = aPedir.reduce((t, p) => t + Number(p.cant), 0);
+  const costo = aPedir.reduce((t, p) => t + Number(p.cant) * (p.costo || 0), 0);
+  const mensaje = () => {
+    const L = [`Hola! Pedido${proveedor ? ` para ${proveedor}` : ''}:`, ''];
+    aPedir.forEach(p => L.push(`• ${codProv(p.sku) ? `[${codProv(p.sku)}] ` : ''}${p.nombre || p.modelo} x${p.cant}`));
+    L.push('', `Total: ${unidades} ${unidades === 1 ? 'unidad' : 'unidades'}. Gracias!`);
+    return L.join('\n');
+  };
+  const copiarMensaje = async () => { const t = mensaje(); setMsg(t); try { await navigator.clipboard.writeText(t); toast('Pedido copiado: pegalo en el WhatsApp del proveedor'); } catch { toast('Seleccioná el texto y copialo', 'warning'); } };
+  const crearOrden = async () => {
+    if (!aPedir.length) return;
+    try { localStorage.setItem('gm_reponer_prov', proveedor); } catch {}
+    const secId = aPedir[0].seccion_id;
+    try {
+      await api.createOrdenCompra({ proveedor: proveedor || 'Proveedor', seccion_id: secId, notas: 'Generada desde Reponer', total: Math.round(costo), items: aPedir.map(p => ({ producto_id: p.id, nombre_producto: p.nombre || p.modelo, cantidad: Number(p.cant), costo_unitario: p.costo || 0 })) });
+      toast('Orden de compra creada. Cuando llegue la mercadería, tocá "Recibir" y se suma el stock.');
+    } catch (e) { toast(e.status === 403 ? 'Tu plan no incluye órdenes de compra: usá "Mensaje al proveedor"' : e.message, 'error'); }
+  };
+  const exportar = () => {
+    const rows = [['Código', 'Producto', 'Marca', 'Vendidos', 'Por semana', 'Stock', 'Alcanza (días)', 'Consultas sin stock', 'Pedir', 'Costo unit.']];
+    filas.forEach(p => rows.push([codProv(p.sku), p.nombre || p.modelo, p.marca || '', p.vendidos, (p.ritmo * 7).toFixed(1), p.stock, p.alcanza == null ? '' : Math.floor(p.alcanza), p.consultas_sin_stock, p.cant, p.costo || '']));
+    const csv = '﻿' + rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(';')).join('\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = `reponer-${new Date().toISOString().slice(0, 10)}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  const guardarAlerta = async (n) => {
+    setAlerta(n);
+    try { await api.updateConfig({ reponer_alerta: n.on ? 'true' : 'false', reponer_alerta_dias: String(n.dias || 5), reponer_categorias: JSON.stringify(sel) }); toast(n.on ? 'Listo: te aviso en la campana cuando algo esté por terminarse' : 'Avisos de reposición apagados'); } catch (e) { toast(e.message, 'error'); }
+  };
+  const alcTxt = (p) => p.stock <= 0 ? (p.vendidos > 0 || p.consultas_sin_stock > 0 ? 'Sin stock' : '—') : p.alcanza == null ? 'Sin ventas' : p.alcanza < 1 ? 'Menos de 1 día' : `${Math.floor(p.alcanza)} días`;
+  return (
+    <div>
+      <h3 style={{ marginBottom: 4 }}>Reponer</h3>
+      <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 14 }}>Qué se está vendiendo, para cuántos días te alcanza el stock y cuánto conviene pedir. Suma lo que vendés en el local y en la web.</p>
+      <div className="card" style={{ padding: 16, marginBottom: 12 }}>
+        <div className="form-label">Categorías</div>
+        <div className="ia-cats">
+          {(secciones || []).map(s => (catsPorSec[s.id] || []).length > 0 && (
+            <div key={s.id} className="ia-cats-sec">
+              <div className="ia-cats-tit">{s.nombre}</div>
+              {(catsPorSec[s.id] || []).map(c => { const k = `${s.id}|${c.nombre}`; return <label key={k} className="ia-cat"><input type="checkbox" checked={sel.includes(k)} onChange={() => toggle(k)} /> {c.nombre} <span style={{ color: 'var(--text-muted)', fontSize: 11.5 }}>({c.n})</span></label>; })}
+            </div>
+          ))}
+        </div>
+        <div className="lc-opciones" style={{ alignItems: 'center' }}>
+          <label className="ia-cat">Ventas de los últimos <select value={dias} onChange={e => setDias(Number(e.target.value))} style={{ width: 'auto' }}>{[7, 15, 30, 60, 90].map(n => <option key={n} value={n}>{n} días</option>)}</select></label>
+          <label className="ia-cat">Pedir para cubrir <input type="number" min="1" max="120" value={cobertura} onChange={e => setCobertura(Math.max(1, Number(e.target.value) || 15))} style={{ width: 64 }} /> días</label>
+          <label className="ia-cat"><input type="checkbox" checked={todos} onChange={e => setTodos(e.target.checked)} /> Mostrar también lo que no se vendió</label>
+          <button type="button" className="btn btn-primary btn-sm" onClick={cargar} disabled={cargando}>{cargando ? 'Calculando…' : 'Ver qué reponer'}</button>
+        </div>
+      </div>
+      {d && (<>
+        {marcasDe.length > 1 && <div className="card" style={{ padding: 12, marginBottom: 12 }}>
+          <div className="form-label">Marcas <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>(tocá para sacar o poner)</span></div>
+          <div className="lc-marcas">{marcasDe.map(m => <button key={m} type="button" className={marcasOff.includes(m) ? '' : 'on'} onClick={() => setMarcasOff(o => o.includes(m) ? o.filter(x => x !== m) : [...o, m])}>{m}</button>)}</div>
+        </div>}
+        <div className="card" style={{ padding: 16, marginBottom: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+            <h4><Package size={15} style={{ verticalAlign: '-2px' }} /> {filas.length} productos {todos ? '' : 'con movimiento'}</h4>
+            <button type="button" className="btn btn-outline btn-sm" onClick={exportar} disabled={!filas.length}><FileText size={13} /> Exportar</button>
+          </div>
+          {filas.length === 0 ? <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>No hubo ventas ni consultas sin stock en estas categorías en los últimos {d.dias} días.</p> : (
+            <div className="rp-tabla">
+              <div className="rp-fila rp-cab"><span>Producto</span><span>Vendidos</span><span>Stock</span><span>Alcanza</span><span>Pedir</span></div>
+              {filas.map(p => (
+                <div key={p.id} className={`rp-fila u${p.urg}`}>
+                  <span className="rp-prod"><b>{p.nombre || p.modelo}</b><small>{[p.marca, codProv(p.sku) && `Cód. ${codProv(p.sku)}`, !p.visible && 'oculto en la web'].filter(Boolean).join(' · ')}{p.consultas_sin_stock > 0 && <em> · {p.consultas_sin_stock} {p.consultas_sin_stock === 1 ? 'consulta' : 'consultas'} en el chat sin stock</em>}</small></span>
+                  <span>{p.vendidos}<small>{p.vendidos ? `${(p.ritmo * 7).toFixed(1)}/sem` : ''}</small></span>
+                  <span>{p.stock}{p.stock_minimo > 0 && <small>mín {p.stock_minimo}</small>}</span>
+                  <span className="rp-alc">{alcTxt(p)}</span>
+                  <span><input type="number" min="0" value={p.cant} onChange={e => setPedir(x => ({ ...x, [p.id]: Math.max(0, Number(e.target.value) || 0) }))} /></span>
+                </div>
+              ))}
+            </div>
+          )}
+          {aPedir.length > 0 && <div className="rp-resumen">
+            <span>A pedir: <b>{aPedir.length}</b> {aPedir.length === 1 ? 'producto' : 'productos'}, <b>{unidades}</b> {unidades === 1 ? 'unidad' : 'unidades'}{costo > 0 && <> · costo estimado <b>{fmtARS(costo)}</b></>}</span>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <input value={proveedor} onChange={e => setProveedor(e.target.value)} placeholder="Proveedor (opcional)" style={{ width: 170 }} />
+              <button type="button" className="btn btn-primary btn-sm" onClick={copiarMensaje}><Copy size={13} /> Mensaje al proveedor</button>
+              <button type="button" className="btn btn-outline btn-sm" onClick={crearOrden}><ClipboardList size={13} /> Crear orden de compra</button>
+            </div>
+          </div>}
+          {msg && <textarea className="lc-texto" style={{ marginTop: 10 }} rows={Math.min(14, msg.split('\n').length + 1)} value={msg} onChange={e => setMsg(e.target.value)} />}
+        </div>
+        {d.faltantes && d.faltantes.length > 0 && <div className="card" style={{ padding: 16, marginBottom: 12 }}>
+          <h4 style={{ marginBottom: 6 }}><MessageCircle size={15} style={{ verticalAlign: '-2px' }} /> Te lo piden en el chat y no lo tenés cargado</h4>
+          {d.faltantes.map(f => <div key={f.buscado} className="rp-falt"><span>{f.buscado}</span><b>{f.veces} {f.veces === 1 ? 'vez' : 'veces'}</b></div>)}
+          <button type="button" className="btn btn-outline btn-sm" style={{ marginTop: 8 }} onClick={() => setAdminTab('ia_consultas')}>Ver más en Consultas del chat</button>
+        </div>}
+      </>)}
+      <div className="card" style={{ padding: 16 }}>
+        <label className="rp-manual" style={{ margin: 0 }}><input type="checkbox" checked={alerta.on} onChange={e => guardarAlerta({ ...alerta, on: e.target.checked })} /> Avisarme en la campana cuando algo de estas categorías que se vende seguido esté por terminarse</label>
+        {alerta.on && <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, marginTop: 8, flexWrap: 'wrap' }}>Cuando le queden menos de <input type="number" min="1" max="60" value={alerta.dias} onChange={e => setAlerta({ ...alerta, dias: Number(e.target.value) || 5 })} style={{ width: 60 }} /> días de venta <button type="button" className="btn btn-outline btn-sm" onClick={() => guardarAlerta(alerta)}>Guardar</button></div>}
+        <p style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 6 }}>Usa las categorías tildadas arriba. Un aviso por producto cada 3 días.</p>
+      </div>
     </div>
   );
 }
