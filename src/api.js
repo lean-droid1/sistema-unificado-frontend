@@ -395,6 +395,7 @@ export async function tomarReserva(productoId, pedidoId) { return f('/api/aparta
 // Asistente con IA (chat de la web)
 export async function iaChat(sesion, texto, viendo) { return f('/api/ia/chat', { method: 'POST', body: JSON.stringify({ sesion, texto, viendo }) }); }
 export async function getIAUso() { return f('/api/ia/uso'); }
+export async function listaPrecios(categorias, soloStock) { return f('/api/lista-precios', { method: 'POST', body: JSON.stringify({ categorias, solo_stock: !!soloStock }) }); }
 export async function getIAEstadisticas(dias) { return f(`/api/ia/estadisticas?dias=${dias || 30}`); }
 export async function getIAChats(soloDerivados) { return f(`/api/ia/chats${soloDerivados ? '?derivados=1' : ''}`); }
 export async function getIAChat(id) { return f(`/api/ia/chats/${id}`); }

@@ -496,7 +496,7 @@ function AdminPanel() {
     venta_manual: 'pedidos', caja: 'stats', ia_consultas: 'stats',
     cupones: 'config', promociones: 'config', carritos: 'stats',
     leads: 'stats', analytics: 'config',
-    productos: 'productos', categorias: 'productos', listas: 'listas', costo_proveedor: 'config',
+    productos: 'productos', categorias: 'productos', lista_compartir: 'productos', listas: 'listas', costo_proveedor: 'config',
     usuarios: 'usuarios', profes: 'usuarios',
     tiendas: 'config', envios: 'config',
     diseno: 'config',
@@ -521,6 +521,7 @@ function AdminPanel() {
       { id: 'productos', label: 'Productos' },
       { id: 'categorias', label: 'Categorías' },
       { id: 'listas', label: 'Listas de precio' },
+      { id: 'lista_compartir', label: 'Lista para compartir' },
       { id: 'stock', label: 'Stock' },
       { id: 'costo_proveedor', label: 'Costo proveedor' },
     ]},
@@ -686,6 +687,7 @@ function AdminPanel() {
         {adminTab === 'usuarios' && <AdminUsuarios />}
         {adminTab === 'listas' && <AdminListas />}
         {adminTab === 'categorias' && <AdminCategorias />}
+        {adminTab === 'lista_compartir' && <AdminListaCompartir />}
         {adminTab === 'cupones' && <AdminCupones />}
         {adminTab === 'promociones' && <AdminPromociones />}
         {adminTab === 'carritos' && <AdminCarritosAbandonados />}
@@ -8077,6 +8079,330 @@ function AdminIAConsultas() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// ── Lista de precios para compartir: texto para WhatsApp e imágenes para estados (9:16) y grupos (4:5) ──
+// Los precios salen del sistema en el momento (con promos vigentes); se agrupa por categoría y marca.
+const LC_FORMATOS = { estado: { w: 1080, h: 1920, nombre: 'Estado (vertical)' }, grupo: { w: 1080, h: 1350, nombre: 'Grupo / chat' } };
+const LC_TIPO_RE = /^(m[oó]dulos?|pantallas?|display|bater[ií]as?|tapas?(\s+traseras?)?|flex|pin(es)?(\s+de\s+carga)?)\s+/i;
+const lcEsc = (x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function lcNombre(p, porMarca) {
+  let n = String(p.nombre || p.modelo || '').replace(/\s+/g, ' ').trim().replace(LC_TIPO_RE, '');
+  if (porMarca && p.marca) n = n.replace(new RegExp(`^${lcEsc(p.marca)}\\s+`, 'i'), '');
+  return n || p.nombre || p.modelo || '';
+}
+const lcCat = (c) => String(c || '').replace(/\s+de\s+celular(es)?$/i, '').trim().toUpperCase();
+const lcPrecio = (v, moneda) => `${moneda && moneda !== 'ARS' ? 'US$ ' : '$'}${Math.round(Number(v) || 0).toLocaleString('es-AR')}`;
+function lcAgrupar(prods, porMarca) {
+  const out = [];
+  for (const p of prods) {
+    let g = out.find(x => x.categoria === p.categoria);
+    if (!g) { g = { categoria: p.categoria, titulo: lcCat(p.categoria), marcas: [] }; out.push(g); }
+    const mk = porMarca ? (p.marca || 'Otras') : '';
+    let m = g.marcas.find(x => x.marca === mk);
+    if (!m) { m = { marca: mk, items: [] }; g.marcas.push(m); }
+    m.items.push(p);
+  }
+  out.forEach(g => { g.marcas.sort((a, b) => (a.marca === 'Otras') - (b.marca === 'Otras') || a.marca.localeCompare(b.marca)); g.marcas.forEach(m => m.items.sort((a, b) => lcNombre(a, porMarca).localeCompare(lcNombre(b, porMarca), 'es', { numeric: true }))); });
+  return out;
+}
+function lcHorario(h) {
+  let o = null; try { o = typeof h === 'string' ? JSON.parse(h) : h; } catch { o = null; }
+  if (!o) return '';
+  const D = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'], gr = [];
+  for (const k of [1, 2, 3, 4, 5, 6, 0]) {
+    const fr = (o[String(k)] || []).filter(f => f && f[0] && f[1]).map(f => `${f[0]} a ${f[1]}`).join(' y ');
+    if (!fr) continue;
+    const u = gr[gr.length - 1];
+    if (u && u.fr === fr && u.hasta === (k === 0 ? 6 : k - 1)) u.hasta = k; else gr.push({ desde: k, hasta: k, fr });
+  }
+  return gr.map(g => `${D[g.desde]}${g.hasta !== g.desde ? ` a ${D[g.hasta]}` : ''} ${g.fr}`).join(' · ');
+}
+// Dibuja las imágenes (una o varias páginas) y devuelve [{ url, file }]
+async function lcDibujar({ grupos, formato, titulo, nota, modoPrecio, porMarca, logoUrl, acento }) {
+  const { w: W, h: H } = LC_FORMATOS[formato];
+  const fuente = (getComputedStyle(document.body).fontFamily || 'system-ui, sans-serif');
+  try { await document.fonts.ready; } catch {}
+  let logo = null;
+  if (logoUrl) logo = await new Promise(res => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => res(im); im.onerror = () => res(null); im.src = logoUrl; setTimeout(() => res(null), 6000); });
+  const PAD = 64, HEAD = formato === 'estado' ? 215 : 195, FOOT = 120, dos = modoPrecio === 'ambos';
+  const COL = 190, xP2 = W - PAD, xP1 = dos ? W - PAD - COL : W - PAD;
+  const ROW = 58, HCAT = 92, HMAR = 56;
+  // Arma la secuencia de renglones y la reparte en páginas
+  const filas = [];
+  for (const g of grupos) {
+    filas.push({ t: 'cat', g });
+    for (const m of g.marcas) { if (m.marca) filas.push({ t: 'marca', m, g }); m.items.forEach((p, k) => filas.push({ t: 'item', p, k, g })); }
+  }
+  const alto = (f) => f.t === 'cat' ? HCAT : f.t === 'marca' ? HMAR : ROW;
+  const util = H - HEAD - FOOT - 30;
+  const repartir = (lim) => {
+    const pgs = []; let pag = [], usado = 0, catActual = null, marcaActual = null;
+    for (let i = 0; i < filas.length; i++) {
+      const f = filas[i];
+      if (f.t === 'cat') { catActual = f.g; marcaActual = null; }
+      if (f.t === 'marca') marcaActual = f.m;
+      // un título (categoría o marca) no queda solo al final de la página
+      const necesita = alto(f) + (f.t !== 'item' ? ROW + (f.t === 'cat' && filas[i + 1] && filas[i + 1].t === 'marca' ? HMAR : 0) : 0);
+      if (usado + necesita > lim && pag.length) {
+        pgs.push(pag); pag = []; usado = 0;
+        if (f.t !== 'cat' && catActual) { pag.push({ t: 'cat', g: catActual, cont: true }); usado += HCAT; }
+        if (f.t === 'item' && marcaActual) { pag.push({ t: 'marca', m: marcaActual, cont: true }); usado += HMAR; }
+      }
+      pag.push(f); usado += alto(f);
+    }
+    if (pag.length) pgs.push(pag);
+    return pgs;
+  };
+  let paginas = repartir(util);
+  // Reparte parejo entre las páginas (que la última no quede con dos renglones)
+  if (paginas.length > 1) {
+    const total = filas.reduce((t, f) => t + alto(f), 0) + (paginas.length - 1) * (HCAT + HMAR);
+    const parejo = repartir(Math.min(util, Math.ceil(total / paginas.length) + ROW));
+    if (parejo.length === paginas.length) paginas = parejo;
+  }
+  const precioDe = (p) => modoPrecio === 'efectivo' ? (p.precio_eft || p.precio) : p.precio;
+  const out = [];
+  for (let n = 0; n < paginas.length; n++) {
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const x = cv.getContext('2d');
+    // fondo
+    const bg = x.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#0b0f17'); bg.addColorStop(1, '#141b26');
+    x.fillStyle = bg; x.fillRect(0, 0, W, H);
+    x.fillStyle = acento; x.fillRect(0, 0, W, 10);
+    // encabezado
+    let tx = PAD;
+    if (logo) {
+      const L = formato === 'estado' ? 132 : 112, ly = 52;
+      x.save(); x.beginPath(); x.arc(PAD + L / 2, ly + L / 2, L / 2, 0, Math.PI * 2); x.closePath(); x.fillStyle = '#fff'; x.fill(); x.clip();
+      const r = Math.min(L / logo.width, L / logo.height); x.drawImage(logo, PAD + (L - logo.width * r) / 2, ly + (L - logo.height * r) / 2, logo.width * r, logo.height * r); x.restore();
+      tx = PAD + L + 28;
+    }
+    x.fillStyle = '#ffffff'; x.textBaseline = 'alphabetic';
+    let tam = formato === 'estado' ? 58 : 52; x.font = `800 ${tam}px ${fuente}`;
+    while (x.measureText(titulo).width > W - tx - PAD - 90 && tam > 34) { tam -= 2; x.font = `800 ${tam}px ${fuente}`; }
+    x.fillText(titulo, tx, formato === 'estado' ? 118 : 104);
+    x.font = `500 30px ${fuente}`; x.fillStyle = '#9aa4b2';
+    x.fillText(`Precios al ${new Date().toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' })}`, tx, formato === 'estado' ? 166 : 150);
+    if (paginas.length > 1) { x.font = `700 28px ${fuente}`; x.fillStyle = '#9aa4b2'; x.textAlign = 'right'; x.fillText(`${n + 1}/${paginas.length}`, W - PAD, 64); x.textAlign = 'left'; }
+    // cuerpo
+    let y = HEAD;
+    for (const f of paginas[n]) {
+      if (f.t === 'cat') {
+        y += 14;
+        x.fillStyle = acento; x.fillRect(PAD, y + 8, 8, 44);
+        x.font = `800 42px ${fuente}`; x.fillStyle = '#ffffff'; x.fillText(f.g.titulo + (f.cont ? ' (cont.)' : ''), PAD + 24, y + 46);
+        x.font = `700 22px ${fuente}`; x.fillStyle = '#9aa4b2'; x.textAlign = 'right';
+        if (dos) { x.fillText('EFECTIVO', xP1, y + 44); x.fillText('TRANSF.', xP2, y + 44); }
+        else x.fillText(modoPrecio === 'efectivo' ? 'EFECTIVO' : 'PRECIO', xP2, y + 44);
+        x.textAlign = 'left'; y += HCAT - 14;
+      } else if (f.t === 'marca') {
+        const mt = f.m.marca.toUpperCase() + (f.cont ? ' (cont.)' : '');
+        x.font = `800 26px ${fuente}`; x.fillStyle = acento; x.fillText(mt, PAD + 4, y + 38);
+        x.fillStyle = 'rgba(255,255,255,.12)'; x.fillRect(PAD + 4 + x.measureText(mt).width + 16, y + 29, W - PAD * 2 - x.measureText(mt).width - 20, 2);
+        y += HMAR;
+      } else {
+        if (f.k % 2 === 0) { x.fillStyle = 'rgba(255,255,255,.04)'; x.fillRect(PAD - 8, y + 4, W - PAD * 2 + 16, ROW - 6); }
+        const maxN = (dos ? xP1 - COL : xP2 - COL) - PAD - 10;
+        let nom = lcNombre(f.p, porMarca); let fs = 33; x.font = `600 ${fs}px ${fuente}`;
+        while (x.measureText(nom).width > maxN && fs > 25) { fs -= 1; x.font = `600 ${fs}px ${fuente}`; }
+        if (x.measureText(nom).width > maxN) { while (nom.length > 3 && x.measureText(nom + '…').width > maxN) nom = nom.slice(0, -1); nom += '…'; }
+        x.fillStyle = '#e8edf3'; x.fillText(nom, PAD + 6, y + 40);
+        x.textAlign = 'right';
+        if (dos) {
+          if (f.p.precio_eft) { x.font = `800 34px ${fuente}`; x.fillStyle = '#4ade80'; x.fillText(lcPrecio(f.p.precio_eft, f.p.moneda), xP1, y + 40); }
+          x.font = `${f.p.precio_eft ? 600 : 800} ${f.p.precio_eft ? 30 : 34}px ${fuente}`; x.fillStyle = f.p.precio_eft ? '#aab3c0' : '#ffffff'; x.fillText(lcPrecio(f.p.precio, f.p.moneda), xP2, y + 40);
+        } else { x.font = `800 34px ${fuente}`; x.fillStyle = modoPrecio === 'efectivo' && f.p.precio_eft ? '#4ade80' : '#ffffff'; x.fillText(lcPrecio(precioDe(f.p), f.p.moneda), xP2, y + 40); }
+        x.textAlign = 'left'; y += ROW;
+      }
+    }
+    // pie
+    x.fillStyle = 'rgba(255,255,255,.10)'; x.fillRect(PAD, H - FOOT, W - PAD * 2, 2);
+    x.fillStyle = '#c3cad4'; x.font = `600 27px ${fuente}`;
+    const lineas = []; let lin = '';
+    for (const pal of String(nota || '').split(/\s+/)) { const t = lin ? `${lin} ${pal}` : pal; if (x.measureText(t).width > W - PAD * 2) { lineas.push(lin); lin = pal; } else lin = t; }
+    if (lin) lineas.push(lin);
+    lineas.slice(0, 2).forEach((l, k) => x.fillText(l, PAD, H - FOOT + 44 + k * 36));
+    const blob = await new Promise(res => { try { cv.toBlob(b => res(b), 'image/png'); } catch { res(null); } });
+    if (!blob) throw new Error('No se pudo generar la imagen');
+    out.push({ url: URL.createObjectURL(blob), file: new File([blob], `lista-precios-${formato}-${n + 1}.png`, { type: 'image/png' }) });
+  }
+  return out;
+}
+function AdminListaCompartir() {
+  const { toast, secciones, design, config } = useContext(Ctx);
+  const [cfg, setCfg] = useState(null);
+  const [catsPorSec, setCatsPorSec] = useState({});
+  const [sel, setSel] = useState([]);
+  const [soloStock, setSoloStock] = useState(true);
+  const [porMarca, setPorMarca] = useState(true);
+  const [modoPrecio, setModoPrecio] = useState('ambos');
+  const [titulo, setTitulo] = useState('');
+  const [nota, setNota] = useState('');
+  const [prods, setProds] = useState(null);
+  const [texto, setTexto] = useState('');
+  const [formato, setFormato] = useState('estado');
+  const [imgs, setImgs] = useState([]);
+  const [generando, setGenerando] = useState(false);
+  const [nombreGuardar, setNombreGuardar] = useState('');
+  const [marcasOff, setMarcasOff] = useState([]); // marcas que no entran (ej. un estado solo de Motorola)
+  const tienda = (design && design.nombre_tienda) || (config && config.nombre_tienda) || 'Lista de precios';
+  useEffect(() => {
+    let vivo = true;
+    api.getConfig().then(c => {
+      if (!vivo) return; setCfg(c || {});
+      const h = lcHorario(c && c.horario_local);
+      setNota(n => n || `Retiro en el local${h ? ` · ${h}` : ''} · Consultá por WhatsApp`);
+    }).catch(() => setCfg({}));
+    setTitulo(t => t || tienda);
+    (async () => {
+      const out = {};
+      for (const s of (secciones || [])) {
+        try { const r = await api.getCategoriasAdmin(s.id); out[s.id] = (Array.isArray(r) ? r : []).filter(x => (Number(x.cantidad) || 0) > 0).map(x => ({ nombre: x.nombre, n: Number(x.cantidad) || 0 })); } catch { out[s.id] = []; }
+      }
+      if (vivo) setCatsPorSec(out);
+    })();
+    return () => { vivo = false; };
+  }, [secciones && secciones.length]);
+  let guardadas = [];
+  try { guardadas = JSON.parse((cfg && cfg.listas_compartir) || '[]'); } catch { guardadas = []; }
+  const toggle = (k) => setSel(s => s.includes(k) ? s.filter(x => x !== k) : [...s, k]);
+  const armarTexto = (lista) => {
+    const g = lcAgrupar(lista, porMarca);
+    const L = [`*${titulo || tienda}*`, `_Precios al ${new Date().toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' })}_`];
+    for (const c of g) {
+      L.push('', `*${c.titulo}*${modoPrecio === 'ambos' ? ' _(efectivo / transferencia)_' : ''}`);
+      for (const m of c.marcas) {
+        if (m.marca) L.push(`_${m.marca}_`);
+        for (const p of m.items) {
+          const pr = modoPrecio === 'ambos' ? (p.precio_eft ? `${lcPrecio(p.precio_eft, p.moneda)} / ${lcPrecio(p.precio, p.moneda)}` : lcPrecio(p.precio, p.moneda))
+            : modoPrecio === 'efectivo' ? lcPrecio(p.precio_eft || p.precio, p.moneda) : lcPrecio(p.precio, p.moneda);
+          L.push(`• ${lcNombre(p, porMarca)} — ${pr}`);
+        }
+      }
+    }
+    if (nota) L.push('', `_${nota}_`);
+    return L.join('\n');
+  };
+  const generar = async () => {
+    if (!sel.length) { toast('Tildá al menos una categoría', 'warning'); return; }
+    setGenerando(true); setImgs([]);
+    try {
+      const r = await api.listaPrecios(sel, soloStock);
+      const todos = Array.isArray(r) ? r : [];
+      setProds(todos);
+      const lista = todos.filter(p => !marcasOff.includes(p.marca || 'Otras'));
+      if (!lista.length) { setTexto(''); toast('No hay productos con precio (y stock) en esas categorías', 'warning'); setGenerando(false); return; }
+      setTexto(armarTexto(lista));
+      await dibujar(lista, formato);
+    } catch (e) { toast(e.message, 'error'); }
+    setGenerando(false);
+  };
+  const dibujar = async (lista, fmt) => {
+    imgs.forEach(i => URL.revokeObjectURL(i.url));
+    const acento = (getComputedStyle(document.documentElement).getPropertyValue('--accent') || '').trim() || '#4f6ef7';
+    const logoUrl = (design && design.logo_url) || (config && config.logo_url) || '';
+    try { setImgs(await lcDibujar({ grupos: lcAgrupar(lista, porMarca), formato: fmt, titulo: titulo || tienda, nota, modoPrecio, porMarca, logoUrl, acento })); }
+    catch (e) {
+      // si el logo no deja exportar la imagen, se genera sin logo
+      try { setImgs(await lcDibujar({ grupos: lcAgrupar(lista, porMarca), formato: fmt, titulo: titulo || tienda, nota, modoPrecio, porMarca, logoUrl: '', acento })); }
+      catch (e2) { toast(e2.message, 'error'); }
+    }
+  };
+  const visibles = (prods || []).filter(p => !marcasOff.includes(p.marca || 'Otras'));
+  const marcasDe = [...new Set((prods || []).map(p => p.marca || 'Otras'))].sort((a, b) => a.localeCompare(b));
+  const cambiarFormato = async (f) => { setFormato(f); if (visibles.length) { setGenerando(true); await dibujar(visibles, f); setGenerando(false); } };
+  const toggleMarca = async (m) => {
+    const off = marcasOff.includes(m) ? marcasOff.filter(x => x !== m) : [...marcasOff, m];
+    setMarcasOff(off);
+    const lista = (prods || []).filter(p => !off.includes(p.marca || 'Otras'));
+    setTexto(lista.length ? armarTexto(lista) : '');
+    setGenerando(true); if (lista.length) await dibujar(lista, formato); else setImgs([]); setGenerando(false);
+  };
+  const copiar = async () => { try { await navigator.clipboard.writeText(texto); toast('Texto copiado: pegalo en WhatsApp'); } catch { toast('No se pudo copiar: seleccioná el texto y copialo', 'error'); } };
+  const compartirTexto = async () => { if (navigator.share) { try { await navigator.share({ text: texto }); } catch {} } else window.open(`https://wa.me/?text=${encodeURIComponent(texto)}`, '_blank', 'noopener'); };
+  const compartirImgs = async () => {
+    const files = imgs.map(i => i.file);
+    if (navigator.canShare && navigator.canShare({ files })) { try { await navigator.share({ files, title: titulo || tienda }); } catch {} }
+    else descargar();
+  };
+  const descargar = () => imgs.forEach((i, k) => setTimeout(() => { const a = document.createElement('a'); a.href = i.url; a.download = i.file.name; a.click(); }, k * 300));
+  const guardar = async () => {
+    const nombre = nombreGuardar.trim(); if (!nombre) { toast('Poné un nombre para guardarla', 'warning'); return; }
+    if (!sel.length) { toast('Tildá al menos una categoría', 'warning'); return; }
+    const n = [...guardadas.filter(g => g.nombre !== nombre), { nombre, categorias: sel, soloStock, porMarca, modoPrecio, titulo, nota, marcasOff }].slice(-20);
+    try { await api.updateConfig({ listas_compartir: JSON.stringify(n) }); setCfg(c => ({ ...c, listas_compartir: JSON.stringify(n) })); setNombreGuardar(''); toast(`Guardada: "${nombre}"`); } catch (e) { toast(e.message, 'error'); }
+  };
+  const cargar = (g) => { setMarcasOff(g.marcasOff || []); setSel(g.categorias || []); setSoloStock(g.soloStock !== false); setPorMarca(g.porMarca !== false); setModoPrecio(g.modoPrecio || 'ambos'); if (g.titulo) setTitulo(g.titulo); if (g.nota) setNota(g.nota); setProds(null); setTexto(''); setImgs([]); };
+  const borrarGuardada = async (nombre) => {
+    const n = guardadas.filter(g => g.nombre !== nombre);
+    try { await api.updateConfig({ listas_compartir: JSON.stringify(n) }); setCfg(c => ({ ...c, listas_compartir: JSON.stringify(n) })); } catch (e) { toast(e.message, 'error'); }
+  };
+  return (
+    <div>
+      <h3 style={{ marginBottom: 4 }}>Lista para compartir</h3>
+      <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 14 }}>Elegí las categorías y te arma el texto para WhatsApp y las imágenes para estados y grupos, con los precios de hoy.</p>
+      {guardadas.length > 0 && <div className="card" style={{ padding: 12, marginBottom: 12 }}>
+        <div className="form-label">Guardadas</div>
+        <div className="lc-guardadas">{guardadas.map(g => <span key={g.nombre} className="lc-guardada"><button type="button" onClick={() => cargar(g)}>{g.nombre}</button><button type="button" className="lc-x" onClick={() => borrarGuardada(g.nombre)} aria-label="Borrar"><X size={12} /></button></span>)}</div>
+      </div>}
+      <div className="card" style={{ padding: 16, marginBottom: 12 }}>
+        <div className="form-label">Qué incluir</div>
+        <div className="ia-cats">
+          {(secciones || []).map(s => (catsPorSec[s.id] || []).length > 0 && (
+            <div key={s.id} className="ia-cats-sec">
+              <div className="ia-cats-tit">{s.nombre}</div>
+              {(catsPorSec[s.id] || []).map(c => { const k = `${s.id}|${c.nombre}`; return <label key={k} className="ia-cat"><input type="checkbox" checked={sel.includes(k)} onChange={() => toggle(k)} /> {c.nombre} <span style={{ color: 'var(--text-muted)', fontSize: 11.5 }}>({c.n})</span></label>; })}
+            </div>
+          ))}
+        </div>
+        <div className="lc-opciones">
+          <label className="ia-cat"><input type="checkbox" checked={soloStock} onChange={e => setSoloStock(e.target.checked)} /> Solo lo que tiene stock</label>
+          <label className="ia-cat"><input type="checkbox" checked={porMarca} onChange={e => setPorMarca(e.target.checked)} /> Agrupar por marca</label>
+          <label className="ia-cat">Precios: <select value={modoPrecio} onChange={e => setModoPrecio(e.target.value)} style={{ width: 'auto' }}><option value="ambos">Efectivo y transferencia</option><option value="efectivo">Solo efectivo</option><option value="lista">Solo precio de lista</option></select></label>
+        </div>
+        <div className="form-row" style={{ marginTop: 10 }}>
+          <div className="form-group"><label className="form-label">Título</label><input value={titulo} onChange={e => setTitulo(e.target.value)} placeholder={tienda} maxLength={60} /></div>
+          <div className="form-group"><label className="form-label">Nota al pie</label><input value={nota} onChange={e => setNota(e.target.value)} maxLength={140} /></div>
+        </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <button type="button" className="btn btn-primary" onClick={generar} disabled={generando}>{generando ? 'Generando…' : 'Generar lista'}</button>
+          <input value={nombreGuardar} onChange={e => setNombreGuardar(e.target.value)} placeholder='Guardar como… (ej. "Módulos para estados")' style={{ flex: 1, minWidth: 200 }} />
+          <button type="button" className="btn btn-outline btn-sm" onClick={guardar}>Guardar selección</button>
+        </div>
+      </div>
+      {prods && prods.length > 0 && (<>
+        {marcasDe.length > 1 && <div className="card" style={{ padding: 12, marginBottom: 12 }}>
+          <div className="form-label">Marcas que entran <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>(tocá para sacar o poner)</span></div>
+          <div className="lc-marcas">{marcasDe.map(m => <button key={m} type="button" className={marcasOff.includes(m) ? '' : 'on'} onClick={() => toggleMarca(m)}>{m} <span>{(prods || []).filter(p => (p.marca || 'Otras') === m).length}</span></button>)}</div>
+        </div>}
+        <div className="card" style={{ padding: 16, marginBottom: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+            <h4><FileText size={15} style={{ verticalAlign: '-2px' }} /> Texto para WhatsApp <span style={{ fontWeight: 400, fontSize: 12, color: 'var(--text-muted)' }}>({visibles.length} productos)</span></h4>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button type="button" className="btn btn-primary btn-sm" onClick={copiar}><Copy size={13} /> Copiar</button>
+              <button type="button" className="btn btn-outline btn-sm" onClick={compartirTexto}><Share2 size={13} /> Compartir</button>
+            </div>
+          </div>
+          <textarea className="lc-texto" value={texto} onChange={e => setTexto(e.target.value)} rows={12} />
+          <p style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 4 }}>Podés editarlo antes de copiar. Los asteriscos y guiones bajos son negrita y cursiva en WhatsApp.</p>
+        </div>
+        <div className="card" style={{ padding: 16, marginBottom: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+            <div style={{ display: 'flex', gap: 6 }}>{Object.entries(LC_FORMATOS).map(([k, f]) => <button key={k} type="button" className={`btn btn-sm ${formato === k ? 'btn-primary' : 'btn-outline'}`} onClick={() => cambiarFormato(k)}>{f.nombre}</button>)}</div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button type="button" className="btn btn-primary btn-sm" onClick={compartirImgs} disabled={!imgs.length}><Share2 size={13} /> Compartir {imgs.length > 1 ? `(${imgs.length})` : ''}</button>
+              <button type="button" className="btn btn-outline btn-sm" onClick={descargar} disabled={!imgs.length}><Download size={13} /> Descargar</button>
+            </div>
+          </div>
+          {generando && !imgs.length ? <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>Generando imágenes…</p> : (
+            <div className={`lc-imgs ${formato}`}>{imgs.map((i, k) => <a key={i.url} href={i.url} download={i.file.name} title="Descargar"><img src={i.url} alt={`Página ${k + 1}`} /></a>)}</div>
+          )}
+          {imgs.length > 1 && <p style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 6 }}>Como la lista es larga, quedó en {imgs.length} imágenes. Para los estados subilas en orden.</p>}
+        </div>
+      </>)}
     </div>
   );
 }
