@@ -8418,6 +8418,7 @@ function AdminReponer() {
   const [proveedor, setProveedor] = useState(() => localStorage.getItem('gm_reponer_prov') || '');
   const [msg, setMsg] = useState('');
   const [alerta, setAlerta] = useState({ on: false, dias: 5 });
+  const [orden, setOrden] = useState('urg');
   useEffect(() => {
     let vivo = true;
     (async () => {
@@ -8444,12 +8445,28 @@ function AdminReponer() {
     const alcanza = ritmo > 0 ? p.stock / ritmo : null;
     const sugerido = Math.max(0, Math.ceil(ritmo * cobertura) - p.stock, p.stock_minimo > 0 ? p.stock_minimo - p.stock : 0, p.consultas_sin_stock > 0 && p.stock <= 0 && !p.vendidos ? 1 : 0);
     const urg = p.stock <= 0 && (p.vendidos > 0 || p.consultas_sin_stock > 0) ? 0 : alcanza != null && alcanza < 7 ? 1 : alcanza != null && alcanza < cobertura ? 2 : 3;
-    return { ...p, ritmo, alcanza, sugerido, urg, cant: pedir[p.id] !== undefined ? pedir[p.id] : sugerido };
-  }).filter(p => !marcasOff.includes(p.marca || 'Otras'))
-    .filter(p => todos || p.vendidos > 0 || p.consultas_sin_stock > 0 || (p.stock_minimo > 0 && p.stock <= p.stock_minimo))
-    .sort((a, b) => a.urg - b.urg || (a.alcanza ?? 9999) - (b.alcanza ?? 9999) || b.vendidos - a.vendidos || b.consultas_sin_stock - a.consultas_sin_stock);
+    const ganancia = p.facturado_cc > 0 ? p.facturado_cc - p.costo_vendido : null;
+    return { ...p, ritmo, alcanza, sugerido, urg, ganancia, margen: ganancia != null ? ganancia / p.facturado_cc : null, cant: pedir[p.id] !== undefined ? pedir[p.id] : sugerido };
+  }).filter(p => !marcasOff.includes(p.marca || 'Otras'));
+  // Plata del período: sobre todo lo de las categorías y marcas elegidas (aunque no se haya vendido)
+  const tot = filas.reduce((t, p) => {
+    t.fact += p.facturado || 0; t.factCc += p.facturado_cc || 0; t.costo += p.costo_vendido || 0;
+    t.sinCosto += p.unid_sin_costo || 0; t.usdt += p.unid_usdt || 0;
+    t.comp += p.comprado || 0; t.compPend += p.comprado_pend || 0;
+    if (p.stock > 0) { if (p.costo > 0) { t.stockVal += p.stock * p.costo; t.stockUn += p.stock; } else t.stockSinCosto++; }
+    return t;
+  }, { fact: 0, factCc: 0, costo: 0, sinCosto: 0, usdt: 0, comp: 0, compPend: 0, stockVal: 0, stockUn: 0, stockSinCosto: 0 });
+  const ganTot = tot.factCc - tot.costo;
+  const ORDENES = {
+    urg: (a, b) => a.urg - b.urg || (a.alcanza ?? 9999) - (b.alcanza ?? 9999) || b.vendidos - a.vendidos || b.consultas_sin_stock - a.consultas_sin_stock,
+    ganancia: (a, b) => (b.ganancia ?? -1e12) - (a.ganancia ?? -1e12) || b.vendidos - a.vendidos,
+    facturado: (a, b) => b.facturado - a.facturado || b.vendidos - a.vendidos,
+    vendidos: (a, b) => b.vendidos - a.vendidos || b.facturado - a.facturado,
+    margen: (a, b) => (b.margen ?? -1e12) - (a.margen ?? -1e12) || b.vendidos - a.vendidos,
+  };
+  const visibles = filas.filter(p => todos || p.vendidos > 0 || p.consultas_sin_stock > 0 || (p.stock_minimo > 0 && p.stock <= p.stock_minimo)).sort(ORDENES[orden] || ORDENES.urg);
   const marcasDe = [...new Set((d?.productos || []).map(p => p.marca || 'Otras'))].sort((a, b) => a.localeCompare(b));
-  const aPedir = filas.filter(p => Number(p.cant) > 0);
+  const aPedir = visibles.filter(p => Number(p.cant) > 0);
   const unidades = aPedir.reduce((t, p) => t + Number(p.cant), 0);
   const costo = aPedir.reduce((t, p) => t + Number(p.cant) * (p.costo || 0), 0);
   const mensaje = () => {
@@ -8469,8 +8486,8 @@ function AdminReponer() {
     } catch (e) { toast(e.status === 403 ? 'Tu plan no incluye órdenes de compra: usá "Mensaje al proveedor"' : e.message, 'error'); }
   };
   const exportar = () => {
-    const rows = [['Código', 'Producto', 'Marca', 'Vendidos', 'Por semana', 'Stock', 'Alcanza (días)', 'Consultas sin stock', 'Pedir', 'Costo unit.']];
-    filas.forEach(p => rows.push([codProv(p.sku), p.nombre || p.modelo, p.marca || '', p.vendidos, (p.ritmo * 7).toFixed(1), p.stock, p.alcanza == null ? '' : Math.floor(p.alcanza), p.consultas_sin_stock, p.cant, p.costo || '']));
+    const rows = [['Código', 'Producto', 'Marca', 'Vendidos', 'Por semana', 'Vendido $', 'Costo de lo vendido', 'Ganancia', 'Margen %', 'Stock', 'Stock a costo', 'Alcanza (días)', 'Consultas sin stock', 'Pedir', 'Costo unit.']];
+    visibles.forEach(p => rows.push([codProv(p.sku), p.nombre || p.modelo, p.marca || '', p.vendidos, (p.ritmo * 7).toFixed(1), Math.round(p.facturado) || '', Math.round(p.costo_vendido) || '', p.ganancia == null ? '' : Math.round(p.ganancia), p.margen == null ? '' : Math.round(p.margen * 100), p.stock, p.stock > 0 && p.costo > 0 ? Math.round(p.stock * p.costo) : '', p.alcanza == null ? '' : Math.floor(p.alcanza), p.consultas_sin_stock, p.cant, p.costo || '']));
     const csv = '﻿' + rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(';')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = `reponer-${new Date().toISOString().slice(0, 10)}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   };
@@ -8499,17 +8516,40 @@ function AdminReponer() {
           <div className="lc-marcas">{marcasDe.map(m => <button key={m} type="button" className={marcasOff.includes(m) ? '' : 'on'} onClick={() => setMarcasOff(o => o.includes(m) ? o.filter(x => x !== m) : [...o, m])}>{m}</button>)}</div>
         </div>}
         <div className="card" style={{ padding: 16, marginBottom: 12 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
-            <h4><Package size={15} style={{ verticalAlign: '-2px' }} /> {filas.length} productos {todos ? '' : 'con movimiento'}</h4>
-            <button type="button" className="btn btn-outline btn-sm" onClick={exportar} disabled={!filas.length}><FileText size={13} /> Exportar</button>
+          <h4 style={{ marginBottom: 10 }}><DollarSign size={15} style={{ verticalAlign: '-2px' }} /> Plata de los últimos {d.dias} días</h4>
+          <div className="rp-kpis">
+            <div><span>Vendido</span><b>{fmtARS(Math.round(tot.fact))}</b><small>cobrado o señado</small></div>
+            <div><span>Costo de lo vendido</span><b>{fmtARS(Math.round(tot.costo))}</b><small>lo que te costó eso</small></div>
+            <div className={ganTot < 0 ? 'neg' : 'pos'}><span>Ganancia</span><b>{fmtARS(Math.round(ganTot))}</b><small>{tot.factCc > 0 ? `${Math.round(ganTot / tot.factCc * 100)}% de margen sobre la venta` : 'sin ventas con costo'}</small></div>
+            <div><span>Mercadería en stock</span><b>{fmtARS(Math.round(tot.stockVal))}</b><small>{tot.stockUn} {tot.stockUn === 1 ? 'unidad' : 'unidades'}, a costo</small></div>
+            <div><span>Comprado a proveedores</span><b>{fmtARS(Math.round(tot.comp))}</b><small>{tot.compPend > 0 ? `${fmtARS(Math.round(tot.compPend))} todavía sin recibir` : 'órdenes de compra del período'}</small></div>
           </div>
-          {filas.length === 0 ? <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>No hubo ventas ni consultas sin stock en estas categorías en los últimos {d.dias} días.</p> : (
+          <p className="rp-nota">Cuenta las ventas cobradas o señadas en pesos, del local y de la web, igual que Estadísticas. El costo es el que tenía el producto cuando se vendió.{marcasOff.length > 0 && ' Sin las marcas que sacaste.'}</p>
+          {(tot.sinCosto > 0 || tot.stockSinCosto > 0 || tot.usdt > 0) && <p className="rp-nota rp-nota-av"><AlertTriangle size={13} style={{ verticalAlign: '-2px' }} /> {[
+            tot.sinCosto > 0 && `${tot.sinCosto} ${tot.sinCosto === 1 ? 'unidad vendida no tiene' : 'unidades vendidas no tienen'} costo cargado y no ${tot.sinCosto === 1 ? 'entra' : 'entran'} en la ganancia`,
+            tot.stockSinCosto > 0 && `${tot.stockSinCosto} ${tot.stockSinCosto === 1 ? 'producto con stock no tiene' : 'productos con stock no tienen'} costo y no se ${tot.stockSinCosto === 1 ? 'suma' : 'suman'} a la mercadería`,
+            tot.usdt > 0 && `${tot.usdt} ${tot.usdt === 1 ? 'unidad cobrada' : 'unidades cobradas'} en USDT no ${tot.usdt === 1 ? 'entra' : 'entran'} en los importes`,
+          ].filter(Boolean).join('. ')}.</p>}
+        </div>
+        <div className="card" style={{ padding: 16, marginBottom: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+            <h4><Package size={15} style={{ verticalAlign: '-2px' }} /> {visibles.length} productos {todos ? '' : 'con movimiento'}</h4>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <label style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>Ordenar por <select value={orden} onChange={e => setOrden(e.target.value)} style={{ width: 'auto', padding: '4px 8px' }}>
+                <option value="urg">Lo más urgente</option><option value="ganancia">Más ganancia</option><option value="margen">Más margen</option><option value="facturado">Más vendido en $</option><option value="vendidos">Más unidades</option>
+              </select></label>
+              <button type="button" className="btn btn-outline btn-sm" onClick={exportar} disabled={!visibles.length}><FileText size={13} /> Exportar</button>
+            </div>
+          </div>
+          {visibles.length === 0 ? <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>No hubo ventas ni consultas sin stock en estas categorías en los últimos {d.dias} días.</p> : (
             <div className="rp-tabla">
-              <div className="rp-fila rp-cab"><span>Producto</span><span>Vendidos</span><span>Stock</span><span>Alcanza</span><span>Pedir</span></div>
-              {filas.map(p => (
+              <div className="rp-fila rp-cab"><span>Producto</span><span>Vendidos</span><span>Vendido $</span><span>Ganancia</span><span>Stock</span><span>Alcanza</span><span>Pedir</span></div>
+              {visibles.map(p => (
                 <div key={p.id} className={`rp-fila u${p.urg}`}>
                   <span className="rp-prod"><b>{p.nombre || p.modelo}</b><small>{[p.marca, codProv(p.sku) && `Cód. ${codProv(p.sku)}`, !p.visible && 'oculto en la web'].filter(Boolean).join(' · ')}{p.consultas_sin_stock > 0 && <em> · {p.consultas_sin_stock} {p.consultas_sin_stock === 1 ? 'consulta' : 'consultas'} en el chat sin stock</em>}</small></span>
                   <span>{p.vendidos}<small>{p.vendidos ? `${(p.ritmo * 7).toFixed(1)}/sem` : ''}</small></span>
+                  <span className="rp-plata">{p.facturado > 0 ? fmtARS(Math.round(p.facturado)) : '—'}{p.vendidos > 0 && !p.facturado && <small>sin cobrar</small>}</span>
+                  <span className={`rp-plata ${p.ganancia != null && p.ganancia < 0 ? 'neg' : ''}`}>{p.ganancia != null ? fmtARS(Math.round(p.ganancia)) : p.unid_sin_costo > 0 ? <small className="rp-sincosto">sin costo</small> : '—'}{p.margen != null && <small>{Math.round(p.margen * 100)}%{p.unid_sin_costo > 0 ? ' · parcial' : ''}</small>}</span>
                   <span>{p.stock}{p.stock_minimo > 0 && <small>mín {p.stock_minimo}</small>}</span>
                   <span className="rp-alc">{alcTxt(p)}</span>
                   <span><input type="number" min="0" value={p.cant} onChange={e => setPedir(x => ({ ...x, [p.id]: Math.max(0, Number(e.target.value) || 0) }))} /></span>

@@ -2344,3 +2344,18 @@ html.dark .min-cat.ok { background: rgba(34,197,94,0.14); }
 .selcat-tit { display: flex; align-items: center; gap: 6px; cursor: pointer; padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1px solid var(--border-light); }
 .selcat-tit span { font-weight: 400; font-size: 11.5px; color: var(--text-muted); margin-left: auto; }
 .ia-cats-sec { max-height: 340px; overflow-y: auto; }
+/* Reponer: plata del período */
+.rp-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.rp-kpis > div { background: var(--bg); border: 1px solid var(--border-light); border-radius: var(--radius-sm); padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rp-kpis span { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; font-weight: 700; }
+.rp-kpis b { font-size: 19px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rp-kpis small { font-size: 11.5px; color: var(--text-muted); }
+.rp-kpis .pos b { color: #15803d; } .rp-kpis .neg b, .rp-plata.neg { color: #dc2626; }
+.dark .rp-kpis .pos b { color: #4ade80; }
+.rp-nota { font-size: 11.5px; color: var(--text-muted); margin-top: 8px; }
+.rp-nota-av { color: #a16207; }
+.dark .rp-nota-av { color: #facc15; }
+.rp-plata { font-variant-numeric: tabular-nums; }
+.rp-sincosto { color: #a16207 !important; font-weight: 700; }
+.rp-fila { grid-template-columns: minmax(0, 3fr) 72px 96px 96px 62px 112px 74px; }
+@media (max-width: 700px) { .rp-fila { grid-template-columns: minmax(0, 1fr) 76px 50px 64px 68px; } .rp-fila > span:nth-child(2), .rp-fila > span:nth-child(3) { display: none; } }
