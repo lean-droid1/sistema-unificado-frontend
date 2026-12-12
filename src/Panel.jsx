@@ -8271,7 +8271,6 @@ function AdminListaCompartir() {
   }, [secciones && secciones.length]);
   let guardadas = [];
   try { guardadas = JSON.parse((cfg && cfg.listas_compartir) || '[]'); } catch { guardadas = []; }
-  const toggle = (k) => setSel(s => s.includes(k) ? s.filter(x => x !== k) : [...s, k]);
   const armarTexto = (lista) => {
     const g = lcAgrupar(lista, porMarca);
     const L = [`*${titulo || tienda}*`, `_Precios al ${new Date().toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' })}_`];
@@ -8353,14 +8352,7 @@ function AdminListaCompartir() {
       </div>}
       <div className="card" style={{ padding: 16, marginBottom: 12 }}>
         <div className="form-label">Qué incluir</div>
-        <div className="ia-cats">
-          {(secciones || []).map(s => (catsPorSec[s.id] || []).length > 0 && (
-            <div key={s.id} className="ia-cats-sec">
-              <div className="ia-cats-tit">{s.nombre}</div>
-              {(catsPorSec[s.id] || []).map(c => { const k = `${s.id}|${c.nombre}`; return <label key={k} className="ia-cat"><input type="checkbox" checked={sel.includes(k)} onChange={() => toggle(k)} /> {c.nombre} <span style={{ color: 'var(--text-muted)', fontSize: 11.5 }}>({c.n})</span></label>; })}
-            </div>
-          ))}
-        </div>
+        <SelectorCategorias secciones={secciones} catsPorSec={catsPorSec} seleccion={sel} onChange={setSel} />
         <div className="lc-opciones">
           <label className="ia-cat"><input type="checkbox" checked={soloStock} onChange={e => setSoloStock(e.target.checked)} /> Solo lo que tiene stock</label>
           <label className="ia-cat"><input type="checkbox" checked={porMarca} onChange={e => setPorMarca(e.target.checked)} /> Agrupar por marca</label>
@@ -8438,7 +8430,6 @@ function AdminReponer() {
     api.getConfig().then(c => { if (vivo && c) setAlerta({ on: c.reponer_alerta === 'true', dias: Number(c.reponer_alerta_dias) || 5 }); }).catch(() => {});
     return () => { vivo = false; };
   }, [secciones && secciones.length]);
-  const toggle = (k) => setSel(s => s.includes(k) ? s.filter(x => x !== k) : [...s, k]);
   const cargar = async () => {
     if (!sel.length) { toast('Tildá al menos una categoría', 'warning'); return; }
     try { localStorage.setItem('gm_reponer_cats', JSON.stringify(sel)); localStorage.setItem('gm_reponer_cob', String(cobertura)); } catch {}
@@ -8494,14 +8485,7 @@ function AdminReponer() {
       <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 14 }}>Qué se está vendiendo, para cuántos días te alcanza el stock y cuánto conviene pedir. Suma lo que vendés en el local y en la web.</p>
       <div className="card" style={{ padding: 16, marginBottom: 12 }}>
         <div className="form-label">Categorías</div>
-        <div className="ia-cats">
-          {(secciones || []).map(s => (catsPorSec[s.id] || []).length > 0 && (
-            <div key={s.id} className="ia-cats-sec">
-              <div className="ia-cats-tit">{s.nombre}</div>
-              {(catsPorSec[s.id] || []).map(c => { const k = `${s.id}|${c.nombre}`; return <label key={k} className="ia-cat"><input type="checkbox" checked={sel.includes(k)} onChange={() => toggle(k)} /> {c.nombre} <span style={{ color: 'var(--text-muted)', fontSize: 11.5 }}>({c.n})</span></label>; })}
-            </div>
-          ))}
-        </div>
+        <SelectorCategorias secciones={secciones} catsPorSec={catsPorSec} seleccion={sel} onChange={setSel} />
         <div className="lc-opciones" style={{ alignItems: 'center' }}>
           <label className="ia-cat">Ventas de los últimos <select value={dias} onChange={e => setDias(Number(e.target.value))} style={{ width: 'auto' }}>{[7, 15, 30, 60, 90].map(n => <option key={n} value={n}>{n} días</option>)}</select></label>
           <label className="ia-cat">Pedir para cubrir <input type="number" min="1" max="120" value={cobertura} onChange={e => setCobertura(Math.max(1, Number(e.target.value) || 15))} style={{ width: 64 }} /> días</label>
@@ -8816,6 +8800,46 @@ function AdminEnviosCustom() {
 // ─── Reservas de retiro en el local + horario de atención (el tiempo de la reserva corre solo en horario) ───
 const DIAS_SEMANA = [['1', 'Lunes'], ['2', 'Martes'], ['3', 'Miércoles'], ['4', 'Jueves'], ['5', 'Viernes'], ['6', 'Sábado'], ['0', 'Domingo']];
 const hoyAR = () => new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
+// Selector de categorías por sección (tienda), con "todas" por sección, todo/nada y filtro cuando son muchas
+function SelectorCategorias({ secciones, catsPorSec, seleccion, onChange }) {
+  const [filtro, setFiltro] = useState('');
+  const sel = new Set((seleccion || []).map(String));
+  const nom = (c) => (typeof c === 'string' ? c : c.nombre);
+  const cant = (c) => (typeof c === 'string' ? null : c.n);
+  const secs = (secciones || []).filter(s => (catsPorSec[s.id] || []).length > 0);
+  const claves = (s) => (catsPorSec[s.id] || []).map(c => `${s.id}|${nom(c)}`);
+  const total = secs.reduce((t, s) => t + (catsPorSec[s.id] || []).length, 0);
+  const f = filtro.trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+  const pasa = (c) => !f || nom(c).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').includes(f);
+  const poner = (ks, on) => { const n = new Set(sel); ks.forEach(k => { if (on) n.add(k); else n.delete(k); }); onChange([...n]); };
+  if (!secs.length) return <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>Cargando categorías…</p>;
+  return (
+    <div>
+      <div className="selcat-barra">
+        <span>{sel.size} de {total} tildadas</span>
+        <button type="button" onClick={() => poner(secs.flatMap(claves), true)}>Tildar todas</button>
+        <button type="button" onClick={() => onChange([])} disabled={!sel.size}>Destildar todas</button>
+        {total > 12 && <input value={filtro} onChange={e => setFiltro(e.target.value)} placeholder="Buscar categoría…" />}
+      </div>
+      <div className="ia-cats">
+        {secs.map(s => {
+          const ks = claves(s), n = ks.filter(k => sel.has(k)).length, visibles = (catsPorSec[s.id] || []).filter(pasa);
+          if (f && !visibles.length) return null;
+          return (
+            <div key={s.id} className="ia-cats-sec">
+              <label className="ia-cats-tit selcat-tit">
+                <input type="checkbox" checked={n === ks.length} ref={el => { if (el) el.indeterminate = n > 0 && n < ks.length; }} onChange={e => poner(ks, e.target.checked)} />
+                {s.nombre} <span>{n ? `${n} de ${ks.length}` : `todas (${ks.length})`}</span>
+              </label>
+              {visibles.map(c => { const k = `${s.id}|${nom(c)}`; return <label key={k} className="ia-cat"><input type="checkbox" checked={sel.has(k)} onChange={() => poner([k], !sel.has(k))} /> {nom(c)}{cant(c) != null && <span style={{ color: 'var(--text-muted)', fontSize: 11.5 }}>({cant(c)})</span>}</label>; })}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 // ── Asistente con IA del chat de la web: qué categorías puede responder, a qué WhatsApp deriva, clave y uso ──
 function AsistenteIAConfig({ c, setC }) {
   const { toast, secciones } = useContext(Ctx);
@@ -8823,7 +8847,6 @@ function AsistenteIAConfig({ c, setC }) {
   const [uso, setUso] = useState([]);
   let sel = [];
   try { sel = JSON.parse(c.ia_categorias || '[]'); } catch { sel = []; }
-  const selSet = new Set(sel.map(String));
   useEffect(() => {
     let vivo = true;
     (async () => {
@@ -8836,7 +8859,6 @@ function AsistenteIAConfig({ c, setC }) {
     api.getIAUso().then(r => { if (vivo) setUso(Array.isArray(r) ? r : []); }).catch(() => {});
     return () => { vivo = false; };
   }, [secciones && secciones.length]);
-  const toggle = (k) => { const n = new Set(selSet); if (n.has(k)) n.delete(k); else n.add(k); setC({ ...c, ia_categorias: JSON.stringify([...n]) }); };
   const guardar = async () => {
     const datos = {
       ia_activa: c.ia_activa === 'true' ? 'true' : 'false', ia_categorias: c.ia_categorias || '[]', ia_whatsapp: String(c.ia_whatsapp || '').replace(/\D/g, ''),
@@ -8862,14 +8884,7 @@ function AsistenteIAConfig({ c, setC }) {
       </div>
       <div className="form-label" style={{ marginTop: 4 }}>Qué puede responder y vender</div>
       <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>Tildá solo lo que tenga el stock bien contado. Si preguntan por otra cosa, lo pasa a un vendedor.</p>
-      <div className="ia-cats">
-        {(secciones || []).map(s => (catsPorSec[s.id] || []).length > 0 && (
-          <div key={s.id} className="ia-cats-sec">
-            <div className="ia-cats-tit">{s.nombre}</div>
-            {(catsPorSec[s.id] || []).map(cat => { const k = `${s.id}|${cat}`; return <label key={k} className="ia-cat"><input type="checkbox" checked={selSet.has(k)} onChange={() => toggle(k)} /> {cat}</label>; })}
-          </div>
-        ))}
-      </div>
+      <SelectorCategorias secciones={secciones} catsPorSec={catsPorSec} seleccion={sel} onChange={(arr) => setC({ ...c, ia_categorias: JSON.stringify(arr) })} />
       <div className="form-row" style={{ marginTop: 12 }}>
         <div className="form-group"><label className="form-label">WhatsApp al que deriva</label><input value={c.ia_whatsapp || ''} onChange={e => setC({ ...c, ia_whatsapp: e.target.value })} placeholder="Ej: 1123456789" inputMode="tel" /></div>
         <div className="form-group"><label className="form-label">Máximo de respuestas por día</label><input type="number" min="0" max="20000" value={c.ia_max_diario || '600'} onChange={e => setC({ ...c, ia_max_diario: e.target.value })} /></div>
