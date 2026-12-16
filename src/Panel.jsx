@@ -8450,13 +8450,17 @@ function AdminReponer() {
   }).filter(p => !marcasOff.includes(p.marca || 'Otras'));
   // Plata del período: sobre todo lo de las categorías y marcas elegidas (aunque no se haya vendido)
   const tot = filas.reduce((t, p) => {
+    if (p.vendidos > 0) { t.unid += p.vendidos; t.nProd++; const k = `${p.seccion_id}|${p.categoria}`; t.porCat[k] = (t.porCat[k] || 0) + p.vendidos; }
     t.fact += p.facturado || 0; t.factCc += p.facturado_cc || 0; t.costo += p.costo_vendido || 0;
     t.sinCosto += p.unid_sin_costo || 0; t.usdt += p.unid_usdt || 0;
     t.comp += p.comprado || 0; t.compPend += p.comprado_pend || 0;
     if (p.stock > 0) { if (p.costo > 0) { t.stockVal += p.stock * p.costo; t.stockUn += p.stock; } else t.stockSinCosto++; }
     return t;
-  }, { fact: 0, factCc: 0, costo: 0, sinCosto: 0, usdt: 0, comp: 0, compPend: 0, stockVal: 0, stockUn: 0, stockSinCosto: 0 });
+  }, { unid: 0, nProd: 0, porCat: {}, fact: 0, factCc: 0, costo: 0, sinCosto: 0, usdt: 0, comp: 0, compPend: 0, stockVal: 0, stockUn: 0, stockSinCosto: 0 });
   const ganTot = tot.factCc - tot.costo;
+  // Unidades por categoría (si el nombre se repite en otra tienda, se aclara cuál)
+  const catsVend = Object.entries(tot.porCat).map(([k, n]) => { const [sid, cat] = [k.slice(0, k.indexOf('|')), k.slice(k.indexOf('|') + 1)]; return { k, sid, cat, n }; });
+  const catsLbl = (c) => catsVend.filter(x => x.cat === c.cat).length > 1 ? `${c.cat} (${(secciones || []).find(s => String(s.id) === c.sid)?.nombre || 'tienda ' + c.sid})` : c.cat;
   const ORDENES = {
     urg: (a, b) => a.urg - b.urg || (a.alcanza ?? 9999) - (b.alcanza ?? 9999) || b.vendidos - a.vendidos || b.consultas_sin_stock - a.consultas_sin_stock,
     ganancia: (a, b) => (b.ganancia ?? -1e12) - (a.ganancia ?? -1e12) || b.vendidos - a.vendidos,
@@ -8516,15 +8520,17 @@ function AdminReponer() {
           <div className="lc-marcas">{marcasDe.map(m => <button key={m} type="button" className={marcasOff.includes(m) ? '' : 'on'} onClick={() => setMarcasOff(o => o.includes(m) ? o.filter(x => x !== m) : [...o, m])}>{m}</button>)}</div>
         </div>}
         <div className="card" style={{ padding: 16, marginBottom: 12 }}>
-          <h4 style={{ marginBottom: 10 }}><DollarSign size={15} style={{ verticalAlign: '-2px' }} /> Plata de los últimos {d.dias} días</h4>
+          <h4 style={{ marginBottom: 10 }}><DollarSign size={15} style={{ verticalAlign: '-2px' }} /> Resumen de los últimos {d.dias} días</h4>
           <div className="rp-kpis">
+            <div><span>Unidades vendidas</span><b>{tot.unid}</b><small>{tot.nProd} {tot.nProd === 1 ? 'producto distinto' : 'productos distintos'}</small></div>
             <div><span>Vendido</span><b>{fmtARS(Math.round(tot.fact))}</b><small>cobrado o señado</small></div>
             <div><span>Costo de lo vendido</span><b>{fmtARS(Math.round(tot.costo))}</b><small>lo que te costó eso</small></div>
             <div className={ganTot < 0 ? 'neg' : 'pos'}><span>Ganancia</span><b>{fmtARS(Math.round(ganTot))}</b><small>{tot.factCc > 0 ? `${Math.round(ganTot / tot.factCc * 100)}% de margen sobre la venta` : 'sin ventas con costo'}</small></div>
             <div><span>Mercadería en stock</span><b>{fmtARS(Math.round(tot.stockVal))}</b><small>{tot.stockUn} {tot.stockUn === 1 ? 'unidad' : 'unidades'}, a costo</small></div>
             <div><span>Comprado a proveedores</span><b>{fmtARS(Math.round(tot.comp))}</b><small>{tot.compPend > 0 ? `${fmtARS(Math.round(tot.compPend))} todavía sin recibir` : 'órdenes de compra del período'}</small></div>
           </div>
-          <p className="rp-nota">Cuenta las ventas cobradas o señadas en pesos, del local y de la web, igual que Estadísticas. El costo es el que tenía el producto cuando se vendió.{marcasOff.length > 0 && ' Sin las marcas que sacaste.'}</p>
+          {catsVend.length > 1 && <div className="rp-cats">{catsVend.sort((a, b) => b.n - a.n).map(c => <span key={c.k}>{catsLbl(c)} <b>{c.n}</b></span>)}</div>}
+          <p className="rp-nota">Las unidades suman todo lo vendido, igual que la columna Vendidos. La plata cuenta solo lo cobrado o señado en pesos, del local y de la web, igual que Estadísticas. El costo es el que tenía el producto cuando se vendió.{marcasOff.length > 0 && ' Sin las marcas que sacaste.'}</p>
           {(tot.sinCosto > 0 || tot.stockSinCosto > 0 || tot.usdt > 0) && <p className="rp-nota rp-nota-av"><AlertTriangle size={13} style={{ verticalAlign: '-2px' }} /> {[
             tot.sinCosto > 0 && `${tot.sinCosto} ${tot.sinCosto === 1 ? 'unidad vendida no tiene' : 'unidades vendidas no tienen'} costo cargado y no ${tot.sinCosto === 1 ? 'entra' : 'entran'} en la ganancia`,
             tot.stockSinCosto > 0 && `${tot.stockSinCosto} ${tot.stockSinCosto === 1 ? 'producto con stock no tiene' : 'productos con stock no tienen'} costo y no se ${tot.stockSinCosto === 1 ? 'suma' : 'suman'} a la mercadería`,

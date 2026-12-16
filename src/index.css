@@ -2359,3 +2359,6 @@ html.dark .min-cat.ok { background: rgba(34,197,94,0.14); }
 .rp-sincosto { color: #a16207 !important; font-weight: 700; }
 .rp-fila { grid-template-columns: minmax(0, 3fr) 72px 96px 96px 62px 112px 74px; }
 @media (max-width: 700px) { .rp-fila { grid-template-columns: minmax(0, 1fr) 76px 50px 64px 68px; } .rp-fila > span:nth-child(2), .rp-fila > span:nth-child(3) { display: none; } }
+.rp-cats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.rp-cats span { font-size: 12.5px; background: var(--bg); border: 1px solid var(--border-light); border-radius: var(--radius-pill); padding: 4px 10px; }
+.rp-cats b { margin-left: 4px; }
