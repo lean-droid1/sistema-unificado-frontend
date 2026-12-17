@@ -2,7 +2,7 @@
 import { useState, useEffect, useRef, useMemo, useContext, Fragment } from 'react';
 import { createPortal } from 'react-dom';
 import * as api from './api';
-import { ChevronDown, Check, Store, Search, Trash2, ClipboardList, FlaskConical, Shield, CreditCard, Clock, Lock, Package, CheckCircle, Mail, MapPin, Globe, Tag, RefreshCw, Eye, Users, Wrench, Monitor, Smartphone, Camera, Bookmark, MessageCircle, AlertTriangle, Archive, BarChart3, DollarSign, FileText, History, Lightbulb, Printer, Receipt, Ticket, User, Wallet, XCircle, EyeOff, Ban, X, ChevronLeft, ChevronRight, ImagePlus, LayoutList, SquareKanban, ArrowLeft, Plus, Link2, Download, Layers, Info, Share2, Copy, ExternalLink, GraduationCap, Bell } from 'lucide-react';
+import { ChevronDown, Check, Store, Search, Trash2, ClipboardList, FlaskConical, Shield, CreditCard, Clock, Lock, Package, CheckCircle, Mail, MapPin, Globe, Tag, RefreshCw, Eye, Users, Wrench, Monitor, Smartphone, Camera, Bookmark, MessageCircle, AlertTriangle, Archive, BarChart3, DollarSign, FileText, History, Lightbulb, Printer, Receipt, Ticket, User, Wallet, XCircle, EyeOff, Ban, X, ChevronLeft, ChevronRight, ImagePlus, LayoutList, SquareKanban, ArrowLeft, Plus, Link2, Download, Layers, Info, Share2, Copy, ExternalLink, GraduationCap, Bell, Upload } from 'lucide-react';
 import { AvisoSeccion, CARD_STYLES, Ctx, FONT_OPTIONS, ICON_MAP, Ico, ItemProd, RADIUS_STYLES, RedIcon, RenderIcon, SHADOW_STYLES, TEMA_KEYS, THEME_PRESETS, TextBar, applyDesignVars, codificarCarrito, ensureFont, faltaTxt, fmt, fmtARS, fmtPedido, fmtUSD, imagenesPopup, imgOpt, mostrarUsdSec, numOrden, productPath, redIconTipo, slugify, urlSegura, useCotizacionUsd, waIntl, waLink } from './App.jsx';
 
 // Escapa texto para el HTML que se arma a mano (ventanas de impresión): un nombre o nota con código no se ejecuta
@@ -496,7 +496,7 @@ function AdminPanel() {
     venta_manual: 'pedidos', caja: 'stats', ia_consultas: 'stats',
     cupones: 'config', promociones: 'config', carritos: 'stats',
     leads: 'stats', analytics: 'config',
-    productos: 'productos', categorias: 'productos', lista_compartir: 'productos', reponer: 'productos', listas: 'listas', costo_proveedor: 'config',
+    productos: 'productos', categorias: 'productos', lista_compartir: 'productos', reponer: 'productos', factura_prov: 'productos', listas: 'listas', costo_proveedor: 'config',
     usuarios: 'usuarios', profes: 'usuarios',
     tiendas: 'config', envios: 'config',
     diseno: 'config',
@@ -524,6 +524,7 @@ function AdminPanel() {
       { id: 'lista_compartir', label: 'Lista para compartir' },
       { id: 'stock', label: 'Stock' },
       { id: 'reponer', label: 'Reponer' },
+      { id: 'factura_prov', label: 'Cargar factura' },
       { id: 'costo_proveedor', label: 'Costo proveedor' },
     ]},
     { id: 'clientes_grp', label: 'Clientes', icon: 'users', items: [
@@ -690,6 +691,7 @@ function AdminPanel() {
         {adminTab === 'categorias' && <AdminCategorias />}
         {adminTab === 'lista_compartir' && <AdminListaCompartir />}
         {adminTab === 'reponer' && <AdminReponer />}
+        {adminTab === 'factura_prov' && <AdminFacturaProveedor />}
         {adminTab === 'cupones' && <AdminCupones />}
         {adminTab === 'promociones' && <AdminPromociones />}
         {adminTab === 'carritos' && <AdminCarritosAbandonados />}
@@ -8882,6 +8884,222 @@ function SelectorCategorias({ secciones, catsPorSec, seleccion, onChange }) {
           );
         })}
       </div>
+    </div>
+  );
+}
+
+// ── Cargar factura del proveedor (PDF): suma stock y costo a lo que ya existe y crea los modelos nuevos ──
+const claveCatF = (c) => String(c || '').trim().replace(/\s+/g, ' ').toLowerCase();
+function preciosDeCosto(costo, r) {
+  const c = Number(costo) || 0;
+  if (!(c > 0) || !r) return null;
+  const lim = (v) => Math.min(90, Math.max(0, Number(v) || 0)) / 100;
+  const sumar = (v, pct) => r.calculo === 'sobre_costo' ? v * (1 + pct) : v / (1 - pct);
+  const paso = Math.max(0, parseInt(r.redondeo, 10) || 0), modo = r.redondeo_modo || 'abajo';
+  const red = (v, m) => { if (!(paso > 0)) return Math.round(v); const f = m === 'arriba' ? Math.ceil : m === 'cercano' ? Math.round : Math.floor; return f(v / paso) * paso; };
+  let eft = red(sumar(c, lim(r.margen_efectivo)), modo);
+  if (eft <= c) eft = red(sumar(c, lim(r.margen_efectivo)), 'arriba');
+  let transf = red(sumar(eft, lim(r.recargo_transf)), modo);
+  if (lim(r.recargo_transf) > 0 && transf <= eft) transf = red(sumar(eft, lim(r.recargo_transf)), 'arriba');
+  return { eft, transf };
+}
+const TIPOS_FACT = [[/^(m[oó]dulo|pantalla|display)/i, /m[oó]dulo|pantalla|display/i], [/^bater/i, /bater/i], [/^tapa/i, /tapa/i], [/^flex/i, /flex/i], [/^(pin|conector)/i, /pin|carga|conector/i]];
+function AdminFacturaProveedor() {
+  const { toast, setAdminTab } = useContext(Ctx);
+  const [leyendo, setLeyendo] = useState(false);
+  const [d, setD] = useState(null);
+  const [filas, setFilas] = useState([]);
+  const [prov, setProv] = useState('');
+  const [sec, setSec] = useState('');
+  const [verNuevos, setVerNuevos] = useState(true);
+  const [verOcultos, setVerOcultos] = useState(true);
+  const [forzar, setForzar] = useState(false);
+  const [cargando, setCargando] = useState(false);
+  const [confirmar, setConfirmar] = useState(false);
+  const [hecho, setHecho] = useState(null);
+  const [nombreArch, setNombreArch] = useState('');
+  const [arrastrando, setArrastrando] = useState(false);
+  const inputRef = useRef(null);
+
+  const catsDe = (data, sid) => (data?.categorias || []).filter(c => String(c.seccion_id) === String(sid)).map(c => c.categoria);
+  const catDefecto = (data, it, sid) => {
+    const cats = catsDe(data, sid);
+    const t = TIPOS_FACT.find(([re]) => re.test(String(it.nombre_factura || '').replace(/^\s*/, '')));
+    if (t) { const c = cats.find(x => t[1].test(x)); if (c) return c; }
+    // la categoría donde están los que ya existen de esta factura
+    const cuenta = {}; (data?.items || []).forEach(i => { if (i.producto && String(i.producto.seccion_id) === String(sid)) cuenta[i.producto.categoria] = (cuenta[i.producto.categoria] || 0) + 1; });
+    return Object.entries(cuenta).sort((a, b) => b[1] - a[1])[0]?.[0] || cats[0] || '';
+  };
+  const leer = (file) => {
+    if (!file) return;
+    if (!/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name)) { toast('Elegí el PDF de la factura', 'error'); return; }
+    setLeyendo(true); setHecho(null); setD(null); setConfirmar(false); setForzar(false); setNombreArch(file.name);
+    const fr = new FileReader();
+    fr.onload = async () => {
+      try {
+        const r = await api.leerFacturaProveedor(fr.result);
+        const sid = String(r.seccion_defecto || r.secciones?.[0]?.id || '');
+        setD(r); setSec(sid);
+        let pv = r.proveedor; try { pv = pv || localStorage.getItem('gm_fact_prov') || ''; } catch { }
+        setProv(pv);
+        setFilas(r.items.map(i => ({ ...i, incluir: true, cantidad: i.cantidad, accion: i.producto ? 'existe' : (i.sugerido && i.sugerido.parecido >= 95 ? 'vincular' : 'nuevo'), categoria: catDefecto(r, i, sid) })));
+      } catch (e) { toast(e.message, 'error'); }
+      setLeyendo(false);
+    };
+    fr.onerror = () => { setLeyendo(false); toast('No pude leer el archivo', 'error'); };
+    fr.readAsDataURL(file);
+  };
+  const cambiarSec = (sid) => { setSec(sid); setFilas(fs => fs.map(f => f.accion === 'nuevo' ? { ...f, categoria: catDefecto(d, f, sid) } : f)); };
+  const upd = (idx, cambios) => setFilas(fs => fs.map(f => f.idx === idx ? { ...f, ...cambios } : f));
+  const reiniciar = () => { setD(null); setFilas([]); setHecho(null); setConfirmar(false); setNombreArch(''); if (inputRef.current) inputRef.current.value = ''; };
+
+  if (hecho) return (
+    <div className="fp" style={{ maxWidth: 760 }}>
+      <h3 style={{ fontWeight: 800, fontSize: 18, marginBottom: 12 }}>Cargar factura del proveedor</h3>
+      <div className="card fp-ok" style={{ padding: 20 }}>
+        <h4><CheckCircle size={18} style={{ verticalAlign: '-3px' }} /> Factura cargada</h4>
+        <p>Sumaste <b>{hecho.unidades} unidades</b>{hecho.actualizados > 0 && <> a <b>{hecho.actualizados} {hecho.actualizados === 1 ? 'producto' : 'productos'}</b> que ya tenías</>}{hecho.creados > 0 && <>{hecho.actualizados > 0 ? ' y creaste ' : ' en '}<b>{hecho.creados} {hecho.creados === 1 ? 'modelo nuevo' : 'modelos nuevos'}</b></>}. Total {fmtARS(hecho.total)}.</p>
+        <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>Quedó como orden de compra #{hecho.orden_id} recibida, así suma en Reponer. Si alguien estaba esperando alguno de estos productos, ya tiene el aviso.</p>
+        {hecho.ocultos_sin_precio?.length > 0 && <p className="fp-av"><AlertTriangle size={14} style={{ verticalAlign: '-2px' }} /> Quedaron ocultos porque su categoría no calcula el precio desde el costo: {hecho.ocultos_sin_precio.join(', ')}. Ponele precio a mano en Productos.</p>}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+          <button className="btn btn-primary btn-sm" onClick={() => setAdminTab('reponer')}>Ver en Reponer</button>
+          <button className="btn btn-outline btn-sm" onClick={() => setAdminTab('productos')}>Ir a Productos</button>
+          <button className="btn btn-outline btn-sm" onClick={reiniciar}>Cargar otra factura</button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const incl = filas.filter(f => f.incluir);
+  const suma = filas.reduce((a, f) => a + (Number(f.subtotal) || 0), 0);
+  const unidades = incl.reduce((a, f) => a + (Number(f.cantidad) || 0), 0);
+  const coincide = d && d.total != null && Math.abs(suma - d.total) < 1;
+  const regla = (cat) => d?.reglas?.[claveCatF(cat)];
+  const info = (f) => {
+    const p = f.accion === 'existe' ? f.producto : f.accion === 'vincular' ? f.sugerido : null;
+    if (p) {
+      const pr = p.precio_manual ? null : preciosDeCosto(f.costo, regla(p.categoria));
+      return { p, costoAntes: Number(p.precio_original) || 0, eftAntes: Number(p.precio_eft) || 0, trAntes: Number(p.precio_base) || 0, eft: pr ? pr.eft : Number(p.precio_eft) || 0, tr: pr ? pr.transf : Number(p.precio_base) || 0, manual: p.precio_manual, sinRegla: !p.precio_manual && !pr, stock: Number(p.stock) || 0 };
+    }
+    const pr = preciosDeCosto(f.costo, regla(f.categoria));
+    return { p: null, eft: pr ? pr.eft : 0, tr: pr ? pr.transf : 0, sinRegla: !pr, stock: 0 };
+  };
+  const cambianPrecio = incl.filter(f => { const x = info(f); return x.p && !x.manual && !x.sinRegla && (Math.abs(x.tr - x.trAntes) > 0.5 || Math.abs(x.eft - x.eftAntes) > 0.5); }).length;
+  const nuevosSinCat = incl.filter(f => f.accion === 'nuevo' && (!f.categoria || !String(f.nombre || '').trim())).length;
+  const nuevosSinRegla = incl.filter(f => f.accion === 'nuevo' && f.categoria && !regla(f.categoria)).length;
+  const existentes = filas.filter(f => f.accion !== 'nuevo'), nuevos = filas.filter(f => f.accion === 'nuevo');
+  const nIncl = (arr) => arr.filter(f => f.incluir).length;
+
+  const cargar = async () => {
+    setCargando(true);
+    try {
+      try { localStorage.setItem('gm_fact_prov', prov); } catch { }
+      const items = incl.map(f => ({
+        codigo: f.codigo, cantidad: Number(f.cantidad) || 0, costo: f.costo, nombre_factura: f.nombre_factura,
+        producto_id: f.accion === 'existe' ? f.producto.id : f.accion === 'vincular' ? f.sugerido.id : undefined,
+        nuevo: f.accion === 'nuevo' ? { nombre: f.nombre, marca: f.marca, seccion_id: Number(sec), categoria: f.categoria, visible: verNuevos } : undefined,
+      }));
+      const r = await api.aplicarFacturaProveedor({ numero: d.numero, fecha: d.fecha, proveedor: prov, seccion_id: Number(sec), mostrar_ocultos: verOcultos, forzar, items });
+      setHecho(r); toast('Factura cargada');
+    } catch (e) { toast(e.message, 'error'); setConfirmar(false); }
+    setCargando(false);
+  };
+
+  const Precio = ({ antes, ahora }) => antes != null && Math.abs(antes - ahora) > 0.5
+    ? <><s>{antes ? fmtARS(antes) : '—'}</s><b className={ahora > antes ? 'fp-sube' : 'fp-baja'}>{ahora ? fmtARS(ahora) : '—'}</b></>
+    : <b>{ahora ? fmtARS(ahora) : '—'}</b>;
+  const fila = (f) => {
+    const x = info(f);
+    return (
+      <div key={f.idx} className={`fp-fila${f.incluir ? '' : ' off'}`}>
+        <span className="fp-chk"><input type="checkbox" checked={f.incluir} onChange={e => upd(f.idx, { incluir: e.target.checked })} title="Incluir este renglón" /></span>
+        <span className="fp-prod">
+          {f.accion === 'nuevo'
+            ? <input className="fp-nom" value={f.nombre} onChange={e => upd(f.idx, { nombre: e.target.value })} placeholder="Nombre del producto" />
+            : <b>{x.p.nombre}</b>}
+          <small>{[f.codigo && `Cód. ${f.codigo}`, `Factura: ${f.nombre_factura}`].filter(Boolean).join(' · ')}</small>
+          {f.sugerido && f.accion !== 'existe' && (
+            <select className="fp-sug" value={f.accion} onChange={e => upd(f.idx, { accion: e.target.value })}>
+              <option value="nuevo">Crear modelo nuevo</option>
+              <option value="vincular">Es «{f.sugerido.nombre}» ({f.sugerido.parecido}% parecido)</option>
+            </select>
+          )}
+          {f.accion === 'nuevo' && (
+            <span className="fp-meta">
+              <input list="fp-marcas" value={f.marca} onChange={e => upd(f.idx, { marca: e.target.value })} placeholder="Marca" />
+              <select value={f.categoria} onChange={e => upd(f.idx, { categoria: e.target.value })}>
+                <option value="">Categoría…</option>
+                {catsDe(d, sec).map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </span>
+          )}
+          {x.p && !x.p.visible && <em className="fp-tag">{verOcultos ? 'estaba oculto: se muestra' : 'oculto en la web'}</em>}
+          {x.manual && <em className="fp-tag">precio manual: no cambia</em>}
+          {f.accion === 'nuevo' && f.categoria && x.sinRegla && <em className="fp-tag av">su categoría no calcula precio: queda oculto</em>}
+        </span>
+        <span className="fp-num"><small className="fp-lbl">Cant.</small><input type="number" min="1" value={f.cantidad} onChange={e => upd(f.idx, { cantidad: e.target.value })} /></span>
+        <span className="fp-num"><small className="fp-lbl">Costo</small><Precio antes={x.p ? x.costoAntes : null} ahora={f.costo} /></span>
+        <span className="fp-num"><small className="fp-lbl">Efectivo</small><Precio antes={x.p ? x.eftAntes : null} ahora={x.eft} /></span>
+        <span className="fp-num"><small className="fp-lbl">Transf.</small><Precio antes={x.p ? x.trAntes : null} ahora={x.tr} /></span>
+        <span className="fp-num"><small className="fp-lbl">Stock</small><b>{x.stock} → {x.stock + (f.incluir ? Number(f.cantidad) || 0 : 0)}</b></span>
+      </div>
+    );
+  };
+
+  return (
+    <div className="fp">
+      <h3 style={{ fontWeight: 800, fontSize: 18, marginBottom: 4 }}>Cargar factura del proveedor</h3>
+      <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 14 }}>Subí el PDF de la factura o nota de venta. Lo que ya tenés suma stock y actualiza el costo (los precios se recalculan con la regla de la categoría); los modelos que no tenés se crean. Revisás todo antes de cargar.</p>
+      <div className={`card fp-drop${arrastrando ? ' sobre' : ''}`} onDragOver={e => { e.preventDefault(); setArrastrando(true); }} onDragLeave={() => setArrastrando(false)} onDrop={e => { e.preventDefault(); setArrastrando(false); leer(e.dataTransfer.files?.[0]); }}>
+        <input ref={inputRef} type="file" accept="application/pdf,.pdf" style={{ display: 'none' }} onChange={e => leer(e.target.files?.[0])} />
+        <Upload size={22} />
+        <div><b>{leyendo ? 'Leyendo la factura…' : nombreArch || 'Elegí o arrastrá el PDF de la factura'}</b><small>{d ? `${d.items.length} renglones leídos` : 'Funciona con facturas y notas de venta con columnas de código, cantidad, producto y precio'}</small></div>
+        <button type="button" className="btn btn-outline btn-sm" disabled={leyendo} onClick={() => inputRef.current?.click()}><FileText size={13} /> {d ? 'Otra factura' : 'Elegir PDF'}</button>
+      </div>
+
+      {d && <>
+        {d.ya_cargada && <div className="card fp-dup"><AlertTriangle size={16} /> <span>Esta factura ya se cargó el {new Date(d.ya_cargada.created_at).toLocaleDateString('es-AR')} (orden de compra #{d.ya_cargada.id}). Si la cargás de nuevo se suma el stock otra vez.<label><input type="checkbox" checked={forzar} onChange={e => setForzar(e.target.checked)} /> Es otra entrega, cargarla igual</label></span></div>}
+        <div className="card" style={{ padding: 16, marginTop: 12 }}>
+          <div className="fp-cab">
+            <label>Proveedor<input value={prov} onChange={e => setProv(e.target.value)} placeholder="Ej: CVT" /></label>
+            <div><span>Factura</span><b>{d.numero || 'sin número'}</b></div>
+            <div><span>Fecha</span><b>{d.fecha || '—'}</b></div>
+            <div><span>Total</span><b>{d.total != null ? fmtARS(d.total) : '—'}</b></div>
+          </div>
+          <p className={coincide ? 'fp-check ok' : 'fp-check av'}>{coincide ? <><CheckCircle size={14} /> Leí {filas.length} renglones y {filas.reduce((a, f) => a + (Number(f.cantidad) || 0), 0)} unidades: la suma da {fmtARS(suma)}, igual que el total de la factura.</> : <><AlertTriangle size={14} /> La suma de los renglones da {fmtARS(suma)}{d.total != null ? ` y la factura dice ${fmtARS(d.total)}` : ''}. Revisá que no falte ningún renglón.</>}</p>
+        </div>
+
+        {existentes.length > 0 && <div className="card" style={{ padding: 16, marginTop: 12 }}>
+          <h4 style={{ marginBottom: 8 }}><Package size={15} style={{ verticalAlign: '-2px' }} /> Ya los tenés ({nIncl(existentes)})<small className="fp-sub">{cambianPrecio > 0 ? `${cambianPrecio} cambian de precio` : 'ninguno cambia de precio'}</small></h4>
+          <label className="fp-op"><input type="checkbox" checked={verOcultos} onChange={e => setVerOcultos(e.target.checked)} /> Mostrar en la web los que estaban ocultos</label>
+          <div className="fp-tabla">
+            <div className="fp-fila fp-th"><span /><span>Producto</span><span>Cant.</span><span>Costo</span><span>Efectivo</span><span>Transf.</span><span>Stock</span></div>
+            {existentes.map(fila)}
+          </div>
+        </div>}
+
+        {nuevos.length > 0 && <div className="card" style={{ padding: 16, marginTop: 12 }}>
+          <h4 style={{ marginBottom: 8 }}><Package size={15} style={{ verticalAlign: '-2px' }} /> Modelos nuevos ({nIncl(nuevos)})<small className="fp-sub">revisá el nombre, la marca y la categoría</small></h4>
+          <div className="fp-ops">
+            <label>Tienda<select value={sec} onChange={e => cambiarSec(e.target.value)}>{(d.secciones || []).map(s => <option key={s.id} value={s.id}>{s.nombre}</option>)}</select></label>
+            <label className="fp-op"><input type="checkbox" checked={verNuevos} onChange={e => setVerNuevos(e.target.checked)} /> Mostrarlos en la web</label>
+          </div>
+          <div className="fp-tabla">
+            <div className="fp-fila fp-th"><span /><span>Producto</span><span>Cant.</span><span>Costo</span><span>Efectivo</span><span>Transf.</span><span>Stock</span></div>
+            {nuevos.map(fila)}
+          </div>
+          <datalist id="fp-marcas">{(d.marcas || []).map(m => <option key={m} value={m} />)}</datalist>
+        </div>}
+
+        <div className="card fp-pie">
+          <span>Suma <b>{unidades} unidades</b> a {incl.filter(f => f.accion !== 'nuevo').length} productos{incl.some(f => f.accion === 'nuevo') && <> y crea <b>{incl.filter(f => f.accion === 'nuevo').length} modelos nuevos</b></>}.
+            {nuevosSinCat > 0 && <em className="fp-av"> Falta nombre o categoría en {nuevosSinCat}.</em>}
+            {nuevosSinRegla > 0 && <em className="fp-av"> {nuevosSinRegla} {nuevosSinRegla === 1 ? 'queda oculto' : 'quedan ocultos'} sin precio.</em>}</span>
+          {!confirmar
+            ? <button className="btn btn-primary" disabled={!incl.length || nuevosSinCat > 0 || (d.ya_cargada && !forzar) || !sec} onClick={() => setConfirmar(true)}><Upload size={14} /> Cargar al stock</button>
+            : <span className="fp-conf">¿Seguro? <button className="btn btn-primary btn-sm" disabled={cargando} onClick={cargar}>{cargando ? 'Cargando…' : 'Sí, cargar'}</button><button className="btn btn-outline btn-sm" disabled={cargando} onClick={() => setConfirmar(false)}>No</button></span>}
+        </div>
+      </>}
     </div>
   );
 }
