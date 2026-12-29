@@ -389,10 +389,15 @@ export async function notificarStock(productoId, { email, telefono, canal, motiv
 // Punto de venta: apartados del mostrador (lo que está en el carrito nadie más lo puede vender)
 export async function apartar(productoId, cantidad, extra = {}) { return f('/api/apartados', { method: 'POST', body: JSON.stringify({ producto_id: productoId, cantidad, ...extra }) }); }
 export async function apartadosMios() { return f('/api/apartados/mios'); }
-export async function apartadosEstado(ids) { return f(`/api/apartados/estado?ids=${ids.join(',')}`); }
-export async function liberarApartados() { return f('/api/apartados/liberar-todos', { method: 'POST', body: '{}' }); }
-export async function tomarReserva(productoId, pedidoId) { return f('/api/apartados/tomar-reserva', { method: 'POST', body: JSON.stringify({ producto_id: productoId, pedido_id: pedidoId }) }); }
+export async function apartadosEstado(ids, venta) { return f(`/api/apartados/estado?ids=${ids.join(',')}${venta ? `&venta=${encodeURIComponent(venta)}` : ''}`); }
+export async function liberarApartados(venta) { return f('/api/apartados/liberar-todos', { method: 'POST', body: JSON.stringify(venta ? { venta } : {}) }); }
+export async function tomarReserva(productoId, pedidoId, venta) { return f('/api/apartados/tomar-reserva', { method: 'POST', body: JSON.stringify({ producto_id: productoId, pedido_id: pedidoId, venta }) }); }
 // Asistente con IA (chat de la web)
+export async function getReservaRapida(t) { return f(`/api/reserva-rapida?t=${encodeURIComponent(t)}`); }
+export async function reservarRapida(data) { return f('/api/reserva-rapida', { method: 'POST', body: JSON.stringify(data) }); }
+export async function getWAEstado() { return f('/api/wa/estado'); }
+export async function probarWA(telefono) { return f('/api/wa/probar', { method: 'POST', body: JSON.stringify({ telefono }) }); }
+export async function reanudarWA() { return f('/api/wa/reanudar', { method: 'POST', body: '{}' }); }
 export async function iaChat(sesion, texto, viendo) { return f('/api/ia/chat', { method: 'POST', body: JSON.stringify({ sesion, texto, viendo }) }); }
 export async function getIAUso() { return f('/api/ia/uso'); }
 export async function leerFacturaProveedor(archivo) { return f('/api/facturas-proveedor/leer', { method: 'POST', body: JSON.stringify({ archivo }) }); }

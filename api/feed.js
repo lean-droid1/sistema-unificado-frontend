@@ -33,11 +33,14 @@ export default async function handler(req, res) {
   const headers = tenant ? { 'X-Tenant': tenant } : {};
 
   try {
-    const [prodData, design, promos] = await Promise.all([
+    const [prodData, design, promos, retiros] = await Promise.all([
       fetch(`${apiUrl}/api/productos?limit=10000`, { headers }).then(r => r.ok ? r.json() : Promise.reject(new Error('api ' + r.status))),
       fetch(`${apiUrl}/api/design`, { headers }).then(r => r.json()).catch(() => ({})),
       fetch(`${apiUrl}/api/promociones/activas`, { headers }).then(r => r.ok ? r.json() : []).catch(() => []),
+      fetch(`${apiUrl}/api/categorias-retiro`, { headers }).then(r => r.ok ? r.json() : []).catch(() => []),
     ]);
+    // Categorías "solo retiro en el local": no van al catálogo de compras online (no se envían)
+    const soloRetiro = new Set((Array.isArray(retiros) ? retiros : []).map(r => String(r.categoria || '').trim().replace(/\s+/g, ' ').toLowerCase()));
     const tienda = design.nombre_tienda || 'Tienda';
     const items = [];
     for (const p of (prodData && prodData.productos) || []) {
@@ -45,6 +48,7 @@ export default async function handler(req, res) {
       const base = Number(pp.original) || 0;
       if (base <= 0 || !p.imagen || !/^https:\/\//.test(p.imagen)) continue; // Google exige precio y foto https
       if (pp.moneda && pp.moneda !== 'ARS') continue; // el feed es en pesos: los productos en USDT/USD no van
+      if (!p.es_digital && soloRetiro.has(String(p.categoria || '').trim().replace(/\s+/g, ' ').toLowerCase())) continue;
       if (/^prueba\b/i.test(String(p.categoria || '')) || /\bprueba\b/i.test(String(p.nombre || '')) && base < 10) continue;
       const titulo = String(p.nombre || p.modelo || '').trim().slice(0, 150);
       if (!titulo) continue;

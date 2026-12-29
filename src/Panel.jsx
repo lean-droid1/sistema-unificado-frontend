@@ -2156,7 +2156,8 @@ function AvisosCampana() {
   return slot ? createPortal(contenido, slot) : contenido;
 }
 
-function AdminVentaManual() {
+// Una venta del punto de venta (pestaña). Sus apartados quedan atados a "venta" para poder atender a otro cliente en otra pestaña.
+function VentaPDV({ venta = '1', onResumen }) {
   const { secciones, toast, miPlan, user } = useContext(Ctx);
   const pdvLector = user?.es_owner || (miPlan?.features?.pdv === 'lector') || !miPlan?.features; // lector de código solo Full
   const [seccionId, setSeccionId] = useState('');
@@ -2185,14 +2186,17 @@ function AdminVentaManual() {
   const scanInputRef = useRef(null);
 
   useEffect(() => { if (secciones.length && !seccionId) setSeccionId(secciones[0].id); }, [secciones]);
+  const unidadesVenta = items.reduce((a, i) => a + (Number(i.qty) || 0), 0);
+  useEffect(() => { if (onResumen) onResumen(venta, { n: unidadesVenta, cliente: cliente ? cliente.nombre : '' }); }, [unidadesVenta, cliente && cliente.id]);
   useEffect(() => { const t = setInterval(() => setAhora(Date.now()), 30000); return () => clearInterval(t); }, []);
   // Al entrar: lo que quedó apartado de antes (se cerró la pestaña, se cambió de pantalla) vuelve al carrito
   useEffect(() => {
     let vivo = true;
     (async () => {
       try {
-        const ms = await api.apartadosMios();
-        if (!vivo || !Array.isArray(ms) || !ms.length) return;
+        const todos = await api.apartadosMios();
+        const ms = Array.isArray(todos) ? todos.filter(m => String(m.apartado_venta || '1') === String(venta)) : [];
+        if (!vivo || !ms.length) return;
         const pr = await preciosParaCliente(ms.map(m => m.id), null);
         if (!vivo) return;
         setItems(prev => prev.length ? prev : ms.map(m => {
@@ -2211,7 +2215,7 @@ function AdminVentaManual() {
   useEffect(() => {
     if (!idsEstado.length) return;
     let vivo = true;
-    const cargar = () => api.apartadosEstado(idsEstado).then(r => { if (vivo) setEstadoAp(r || {}); }).catch(() => {});
+    const cargar = () => api.apartadosEstado(idsEstado, venta).then(r => { if (vivo) setEstadoAp(r || {}); }).catch(() => {});
     cargar();
     const t = setInterval(cargar, 20000);
     return () => { vivo = false; clearInterval(t); };
@@ -2224,7 +2228,7 @@ function AdminVentaManual() {
   const apartarUI = async (p, qty, onOk, extra = {}) => {
     if (sinTope(p)) { if (onOk) onOk(); return true; }
     try {
-      const r = await api.apartar(p.id, qty, extra);
+      const r = await api.apartar(p.id, qty, { ...extra, venta });
       marcarMio(p.id, qty > 0 ? { cantidad: qty, vence_at: r.vence_at } : null);
       if (r.tomado) toast('Listo: lo tomaste (al otro vendedor le llegó un aviso)');
       if (onOk) onOk();
@@ -2238,7 +2242,7 @@ function AdminVentaManual() {
   const venderDeReserva = async (r) => {
     const c = conflicto; setConflicto(null);
     try {
-      const x = await api.tomarReserva(c.p.id, r.pedido_id);
+      const x = await api.tomarReserva(c.p.id, r.pedido_id, venta);
       marcarMio(c.p.id, { cantidad: x.cantidad, vence_at: x.vence_at });
       const n = `#${String(r.pedido_id).padStart(4, '0')}`;
       toast(x.reserva_cancelada ? `Listo. La reserva ${n} quedó cancelada y al cliente se le avisó` : `Listo. Se sacó de la reserva ${n} y al cliente se le avisó`);
@@ -2367,9 +2371,9 @@ function AdminVentaManual() {
     const queda = qtyProd(items, it.id) - it.qty;
     setItems(prev => prev.filter(i => i._k !== k));
     if (queda <= 0) setEstadoAp(prev => { const n = { ...prev }; delete n[it.id]; return n; });
-    if (!sinTope(it)) api.apartar(it.id, Math.max(0, queda)).catch(() => {}); // lo que sale del carrito se libera para la web y los otros puntos de venta
+    if (!sinTope(it)) api.apartar(it.id, Math.max(0, queda), { venta }).catch(() => {}); // lo que sale del carrito se libera para la web y los otros puntos de venta
   };
-  const vaciar = () => { setItems([]); setEstadoAp({}); api.liberarApartados().catch(() => {}); };
+  const vaciar = () => { setItems([]); setEstadoAp({}); api.liberarApartados(venta).catch(() => {}); };
   // Al elegir o quitar el cliente se recalculan los precios con su lista/descuento (menos los que cambiaste a mano)
   useEffect(() => {
     const ids = items.filter(i => !i._precioManual).map(i => i.id);
@@ -2398,7 +2402,7 @@ function AdminVentaManual() {
         estadoPago = totalSald >= Number(total) - 0.01 ? 'pagado' : (totalSald > 0 ? 'senado' : 'impago');
       }
       await api.createPedido({
-        seccion_id: Number(seccionId), tipo: 'pedido', estado: 'entregado', estado_pago: estadoPago,
+        seccion_id: Number(seccionId), tipo: 'pedido', estado: 'entregado', estado_pago: estadoPago, venta_pdv: venta,
         usuario_id: cliente ? cliente.id : undefined,
         metodo_pago: pagoParcial && pagosVenta.length ? pagosVenta.map(p => p.metodo).join('+') : (medios.join('+') || 'efectivo'),
         notas: notas || 'Venta de mostrador', subtotal: total, descuento: 0, total,
@@ -2414,9 +2418,6 @@ function AdminVentaManual() {
 
   return (
     <div style={{ maxWidth: 1100 }}>
-      <h3 style={{ fontWeight: 900, fontSize: 22, marginBottom: 4 }}>Punto de venta</h3>
-      <p style={{ color: 'var(--text-muted)', fontSize: 13, marginBottom: 16 }}>Buscá o escaneá los productos, elegí el precio de cada uno (efectivo o transferencia) y registrá. Descuenta stock y queda como pedido entregado y pagado.</p>
-
       <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-muted)' }}>Se registra en
           <select value={seccionId} onChange={e => setSeccionId(e.target.value)} style={{ width: 200 }}>
@@ -2629,6 +2630,126 @@ function AdminVentaManual() {
         <div style={{ fontWeight: 900, fontSize: 22 }}>Total: {fmtARS(total)}</div>
         <button className="btn btn-primary" onClick={guardar} disabled={saving || !items.length} style={{ padding: '12px 28px' }}>{saving ? 'Registrando...' : 'Registrar venta'}</button>
       </div>
+    </div>
+  );
+}
+
+// ── Detalle del pedido: "Vendido a" con buscador y cliente nuevo ──
+function ClienteDePedido({ o, onCambio }) {
+  const { toast } = useContext(Ctx);
+  const [abierto, setAbierto] = useState(false);
+  const [q, setQ] = useState('');
+  const [res, setRes] = useState([]);
+  const [nuevo, setNuevo] = useState(null);
+  const [guardando, setGuardando] = useState(false);
+  const timer = useRef(null);
+  const buscar = (v) => {
+    setQ(v); clearTimeout(timer.current);
+    if (v.trim().length < 2) { setRes([]); return; }
+    timer.current = setTimeout(async () => { try { const r = await api.getUsuarios(v.trim()); setRes((r || []).filter(u => u.rol !== 'admin').slice(0, 8)); } catch { } }, 300);
+  };
+  const asignar = async (u) => {
+    setGuardando(true);
+    try { await api.updatePedido(o.id, { usuario_id: Number(u.id) }); toast(`Venta asignada a ${u.nombre}`); setAbierto(false); setQ(''); setRes([]); setNuevo(null); await onCambio(); }
+    catch (e) { toast(e.message, 'error'); }
+    setGuardando(false);
+  };
+  const crear = async () => {
+    if (!nuevo.nombre.trim()) { toast('Poné al menos el nombre', 'error'); return; }
+    setGuardando(true);
+    try { const u = await api.createUsuario({ ...nuevo, nombre: nuevo.nombre.trim(), rol: 'cliente', activo: true }); setGuardando(false); await asignar(u); }
+    catch (e) { toast(e.message, 'error'); setGuardando(false); }
+  };
+  return (
+    <div className="pd-cli">
+      <div className="pd-cli-fila">
+        <span className="pd-cli-lbl">Vendido a</span>
+        <b>{o.usuario_nombre || 'Sin cliente'}</b>
+        {!abierto && <button type="button" className="btn btn-outline btn-sm" onClick={() => setAbierto(true)}>Cambiar cliente</button>}
+      </div>
+      {abierto && (
+        <div className="pd-cli-box">
+          {!nuevo ? <>
+            <input autoFocus value={q} onChange={e => buscar(e.target.value)} placeholder="Buscar por nombre, teléfono o email" aria-label="Buscar cliente" />
+            {res.length > 0 && <div className="pd-cli-res">{res.map(u => (
+              <button type="button" key={u.id} disabled={guardando} onClick={() => asignar(u)}>
+                <b>{u.nombre}{u.nombre_fantasia ? ` (${u.nombre_fantasia})` : ''}</b>
+                <small>{[u.telefono, u.email].filter(Boolean).join(' · ')}</small>
+              </button>
+            ))}</div>}
+            {q.trim().length >= 2 && !res.length && <small className="pd-cli-nada">No hay clientes con eso.</small>}
+            <div className="pd-cli-acc">
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => setNuevo({ nombre: q.trim() && !/\d/.test(q) && !q.includes('@') ? q.trim() : '', telefono: /\d{6,}/.test(q.replace(/\D/g, '')) ? q.trim() : '', email: q.includes('@') ? q.trim() : '' })}><Plus size={13} /> Cliente nuevo</button>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => { setAbierto(false); setQ(''); setRes([]); }}>Cancelar</button>
+            </div>
+          </> : <>
+            <div className="pd-cli-nuevo">
+              <input autoFocus value={nuevo.nombre} onChange={e => setNuevo({ ...nuevo, nombre: e.target.value })} placeholder="Nombre" aria-label="Nombre" />
+              <input value={nuevo.telefono} onChange={e => setNuevo({ ...nuevo, telefono: e.target.value })} placeholder="WhatsApp" inputMode="tel" aria-label="WhatsApp" />
+              <input value={nuevo.email} onChange={e => setNuevo({ ...nuevo, email: e.target.value })} placeholder="Email (opcional)" inputMode="email" aria-label="Email" />
+            </div>
+            <div className="pd-cli-acc">
+              <button type="button" className="btn btn-primary btn-sm" disabled={guardando} onClick={crear}>{guardando ? 'Guardando…' : 'Crear y asignar'}</button>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => setNuevo(null)}>Volver</button>
+            </div>
+          </>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Punto de venta: varias ventas abiertas a la vez (pestañas) ──
+function AdminVentaManual() {
+  const { user, toast } = useContext(Ctx);
+  const clave = `gm_pdv_ventas_${user?.id || 'x'}`;
+  const valida = (k) => /^[a-z0-9]{1,12}$/i.test(String(k));
+  const [ventas, setVentas] = useState(() => { try { const v = JSON.parse(localStorage.getItem(clave) || '[]'); const ok = Array.isArray(v) ? [...new Set(v.map(String).filter(valida))].slice(0, 8) : []; return ok.length ? ok : ['1']; } catch { return ['1']; } });
+  const [activa, setActiva] = useState(() => ventas[0]);
+  const [res, setRes] = useState({});
+  const [cerrar, setCerrar] = useState(null);
+  const ordenar = (v) => [...new Set(v)].sort((a, b) => (Number(a) || 0) - (Number(b) || 0));
+  // Las ventas con productos apartados vuelven aunque se haya cerrado la pestaña o cambiado de compu
+  useEffect(() => {
+    api.apartadosMios().then(ms => { const ks = [...new Set((ms || []).map(m => String(m.apartado_venta || '1')).filter(valida))]; if (ks.length) setVentas(v => ordenar([...v, ...ks]).slice(0, 8)); }).catch(() => {});
+  }, []);
+  useEffect(() => { try { localStorage.setItem(clave, JSON.stringify(ventas)); } catch { } if (!ventas.includes(activa)) setActiva(ventas[0]); }, [ventas]);
+  const onResumen = (k, r) => setRes(prev => (prev[k] && prev[k].n === r.n && prev[k].cliente === r.cliente) ? prev : { ...prev, [k]: r });
+  const nueva = () => {
+    if (ventas.length >= 8) { toast('Podés tener hasta 8 ventas abiertas', 'error'); return; }
+    const n = String(Math.max(0, ...ventas.map(Number).filter(Number.isFinite)) + 1);
+    setVentas(v => [...v, n]); setActiva(n);
+  };
+  const quitar = async (k) => {
+    setCerrar(null);
+    try { await api.liberarApartados(k); } catch { }
+    setRes(prev => { const c = { ...prev }; delete c[k]; return c; });
+    setVentas(v => { const r = v.filter(x => x !== k); return r.length ? r : [String((Number(k) || 0) + 1)]; });
+  };
+  const nombre = (k) => res[k]?.cliente || `Venta ${k}`;
+  return (
+    <div style={{ maxWidth: 1100 }}>
+      <h3 style={{ fontWeight: 900, fontSize: 22, marginBottom: 4 }}>Punto de venta</h3>
+      <p style={{ color: 'var(--text-muted)', fontSize: 13, marginBottom: 16 }}>Buscá o escaneá los productos, elegí el precio de cada uno (efectivo o transferencia) y registrá. Descuenta stock y queda como pedido entregado y pagado.</p>
+      <div className="pdv-tabs" role="tablist">
+        {ventas.map(k => (
+          <div key={k} className={`pdv-tab${k === activa ? ' on' : ''}`}>
+            <button type="button" role="tab" aria-selected={k === activa} onClick={() => setActiva(k)}>
+              <span>{nombre(k)}</span>{res[k]?.n > 0 && <b>{res[k].n}</b>}
+            </button>
+            <button type="button" className="pdv-tab-x" aria-label={`Cerrar ${nombre(k)}`} onClick={() => (res[k]?.n > 0 ? setCerrar(k) : quitar(k))}><X size={13} /></button>
+          </div>
+        ))}
+        <button type="button" className="pdv-tab-add" onClick={nueva}><Plus size={14} /> Nueva venta</button>
+      </div>
+      {cerrar && (
+        <div className="pdv-cerrar">
+          <span>¿Descartar <b>{nombre(cerrar)}</b>? Los productos apartados se liberan para la web y los otros vendedores.</span>
+          <button type="button" className="btn btn-danger btn-sm" onClick={() => quitar(cerrar)}>Sí, descartar</button>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => setCerrar(null)}>No</button>
+        </div>
+      )}
+      {ventas.map(k => <div key={k} style={{ display: k === activa ? 'block' : 'none' }}><VentaPDV venta={k} onResumen={onResumen} /></div>)}
     </div>
   );
 }
@@ -5879,11 +6000,8 @@ function OrderDetailModal({ order: initOrder, onClose }) {
                 {envioACotizar && <small>Falta cotizar: el total todavía no incluye el envío</small>}
               </div>
             )}
-            {/* Assign client */}
-            <select value={o.usuario_id || ''} onChange={async e => { try { await api.updatePedido(o.id, { usuario_id: Number(e.target.value) }); toast('Cliente asignado'); const full = await api.getPedido(o.id); setO(full); } catch (err) { toast(err.message, 'error'); } }} style={{ width: 180 }}>
-              <option value="">Asignar cliente...</option>
-              {allUsers.filter(u => u.rol !== 'admin').map(u => <option key={u.id} value={u.id}>{u.nombre} {u.nombre_fantasia ? `(${u.nombre_fantasia})` : ''}</option>)}
-            </select>
+            {/* A quién se le vendió: buscador y alta rápida (para ventas cargadas sin cliente) */}
+            <ClienteDePedido o={o} onCambio={async () => { const full = await api.getPedido(o.id); setO(full); }} />
           </div>
           {/* Items */}
           <h4>Items {!editing && <button className="btn btn-outline btn-sm" onClick={() => setEditing(true)} style={{ marginLeft: 8 }}>Editar</button>}</h4>
@@ -9105,6 +9223,59 @@ function AdminFacturaProveedor() {
 }
 
 // ── Asistente con IA del chat de la web: qué categorías puede responder, a qué WhatsApp deriva, clave y uso ──
+// ── Bot de WhatsApp del local: conexión con la API oficial de Meta, pausa cuando atiende una persona, uso del mes ──
+function WhatsAppBotConfig({ c, setC }) {
+  const { toast } = useContext(Ctx);
+  const [est, setEst] = useState(null);
+  const [tel, setTel] = useState('');
+  const [guardando, setGuardando] = useState(false);
+  const cargar = () => api.getWAEstado().then(setEst).catch(() => {});
+  useEffect(() => { cargar(); }, []);
+  const v = (k, d = '') => (c[k] !== undefined && c[k] !== null ? c[k] : d);
+  const guardar = async () => {
+    setGuardando(true);
+    try {
+      const datos = { wa_bot_activo: v('wa_bot_activo') === 'true' ? 'true' : 'false', wa_phone_id: String(v('wa_phone_id')).trim(), wa_token: String(v('wa_token')).trim(), wa_app_secret: String(v('wa_app_secret')).trim(), wa_pausa_horas: String(Number(v('wa_pausa_horas', '12')) || 12), wa_web_url: window.location.origin };
+      await api.updateConfig(datos); setC({ ...c, ...datos }); toast('Bot de WhatsApp guardado'); cargar();
+    } catch (e) { toast(e.message, 'error'); }
+    setGuardando(false);
+  };
+  const copiar = async (t) => { try { await navigator.clipboard.writeText(t); toast('Copiado'); } catch { toast(t); } };
+  const usoMes = est && (est.uso || []).find(u => u.mes === est.mes);
+  const env = usoMes ? Number(usoMes.enviados) || 0 : 0;
+  const falta = est ? Object.entries(est.listo || {}).filter(([, ok]) => !ok).map(([k]) => ({ phone_id: 'el número', token: 'el token', app_secret: 'el App Secret', web_url: 'guardar una vez' }[k])) : [];
+  return (
+    <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+      <h4 style={{ marginBottom: 4 }}><MessageCircle size={15} style={{ verticalAlign: '-2px' }} /> Bot de WhatsApp del local</h4>
+      <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 12 }}>Contesta en el WhatsApp del local con tu stock y precios, en un solo mensaje, con un botón para reservar. Si alguien del local contesta desde el celular, el bot deja de responder en ese chat por las horas que elijas. Usa la misma IA y las mismas categorías del asistente de la web.</p>
+      <label style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, fontWeight: 600 }}><input type="checkbox" checked={v('wa_bot_activo') === 'true'} onChange={e => setC({ ...c, wa_bot_activo: e.target.checked ? 'true' : 'false' })} /> Bot activo</label>
+      <div className="wa-grid">
+        <div className="form-group"><label className="form-label">Identificador del número (Phone number ID)</label><input value={v('wa_phone_id')} onChange={e => setC({ ...c, wa_phone_id: e.target.value })} placeholder="Ej: 123456789012345" /></div>
+        <div className="form-group"><label className="form-label">Token de acceso</label><input type="password" autoComplete="off" value={v('wa_token')} onChange={e => setC({ ...c, wa_token: e.target.value })} placeholder="Token permanente de la app de Meta" /></div>
+        <div className="form-group"><label className="form-label">App Secret</label><input type="password" autoComplete="off" value={v('wa_app_secret')} onChange={e => setC({ ...c, wa_app_secret: e.target.value })} placeholder="Para verificar que los mensajes vienen de Meta" /></div>
+        <div className="form-group"><label className="form-label">Si contesta una persona, el bot se calla por</label><select value={String(v('wa_pausa_horas', '12'))} onChange={e => setC({ ...c, wa_pausa_horas: e.target.value })}>{[2, 4, 8, 12, 24, 48].map(h => <option key={h} value={h}>{h} horas</option>)}</select></div>
+      </div>
+      {est && <div className="wa-datos">
+        <div><span>URL del webhook (pegala en Meta)</span><code>{est.webhook_url}</code><button type="button" className="btn btn-outline btn-sm" onClick={() => copiar(est.webhook_url)}><Copy size={13} /> Copiar</button></div>
+        <div><span>Token de verificación</span><code>{est.verify_token}</code><button type="button" className="btn btn-outline btn-sm" onClick={() => copiar(est.verify_token)}><Copy size={13} /> Copiar</button></div>
+        <p className="wa-ayuda">En Meta, en la configuración del webhook, suscribí los campos <b>messages</b> y <b>smb_message_echoes</b> (este último es el que avisa cuando contestás vos desde el celular).</p>
+      </div>}
+      {est && <div className="wa-uso">
+        <div><b>{env.toLocaleString('es-AR')}</b><small>mensajes del bot este mes</small></div>
+        <div><b>{Math.max(0, 1000 - env).toLocaleString('es-AR')}</b><small>de las 1.000 gratis de Meta que quedan</small></div>
+        <div><b>{est.pausados || 0}</b><small>chats atendidos por una persona ahora</small>{est.pausados > 0 && <button type="button" className="btn btn-outline btn-sm" onClick={async () => { try { const r = await api.reanudarWA(); toast(`El bot vuelve a contestar en ${r.reanudados} ${r.reanudados === 1 ? 'chat' : 'chats'}`); cargar(); } catch (e) { toast(e.message, 'error'); } }}>Reactivar el bot</button>}</div>
+      </div>}
+      {falta.length > 0 && <p className="wa-falta"><AlertTriangle size={14} style={{ verticalAlign: '-2px' }} /> Para que funcione falta: {falta.join(', ')}.</p>}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+        <button className="btn btn-primary" disabled={guardando} onClick={guardar}>{guardando ? 'Guardando…' : 'Guardar bot de WhatsApp'}</button>
+        <input style={{ flex: '1 1 180px', maxWidth: 240 }} value={tel} onChange={e => setTel(e.target.value)} placeholder="Tu número: 5491122334455" inputMode="tel" aria-label="Número para la prueba" />
+        <button className="btn btn-outline" onClick={async () => { try { await api.probarWA(tel); toast('Mensaje de prueba enviado'); } catch (e) { toast(e.message, 'error'); } }}>Mandar prueba</button>
+      </div>
+      <p className="wa-ayuda">La prueba solo llega si ese número le escribió al WhatsApp del local en las últimas 24 horas. Desde el 1 de octubre de 2026 Meta cobra cada respuesta del bot después de las primeras 1.000 del mes; lo que mandás vos desde el celular sigue gratis.</p>
+    </div>
+  );
+}
+
 function AsistenteIAConfig({ c, setC }) {
   const { toast, secciones } = useContext(Ctx);
   const [catsPorSec, setCatsPorSec] = useState({});
@@ -9270,6 +9441,7 @@ function AdminConfig() {
       {/* Mantenimiento */}
       <ReservasLocalConfig c={c} setC={setC} />
       <AsistenteIAConfig c={c} setC={setC} />
+      <WhatsAppBotConfig c={c} setC={setC} />
       <div className="card" style={{ padding: 16 }}>
         <h4 style={{ marginBottom: 8 }}><Wrench size={15} style={{ verticalAlign: '-2px' }} /> Modo mantenimiento</h4>
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}><input type="checkbox" checked={m.activo} onChange={e => setM({ ...m, activo: e.target.checked })} /> Activar mantenimiento</label>

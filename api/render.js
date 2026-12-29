@@ -6,6 +6,7 @@
 // con ?__r=<ruta> (main.jsx restaura la ruta).
 import { precioPublico, permiteTienda } from './_precio.js';
 import { destinoViejo } from './_viejas.js';
+import { negocioLd as negocioLdBase, leerHorario, horarioTexto, mapaUrl, paginaGarantia, localidadDe } from './_ld.js';
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const stripHtml = (s) => String(s || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -30,21 +31,11 @@ const waIntl = (num) => {
   if (/^15\d{8}$/.test(t)) t = '11' + t.slice(2);
   return t.length === 10 ? '549' + t : orig.replace(/^00/, '');
 };
-// Datos del negocio para Google (mismo @id que arma la web en el inicio y que usa la academia como "parte de")
-function negocioLd(origin, tienda, design, redes) {
-  const n = { '@type': 'Store', '@id': origin + '/#negocio', name: tienda, url: origin + '/' };
-  if (design.logo_url) { n.logo = design.logo_url; n.image = design.logo_url; }
-  const tel = waIntl(design.whatsapp_numero); if (tel) n.telephone = '+' + tel;
-  if (design.email_contacto) n.email = design.email_contacto;
-  if (design.direccion) n.address = { '@type': 'PostalAddress', streetAddress: design.direccion, addressCountry: 'AR' };
-  const sa = (Array.isArray(redes) ? redes : []).filter(r => r && r.activo && /^https?:\/\//.test(r.url || '')).map(r => r.url);
-  if (sa.length) n.sameAs = sa;
-  return n;
-}
+// Datos del negocio para Google y las IA: el armado está en _ld.js (lo comparte con App.jsx)
 const productPath = (p) => `/producto/${slugify(p.nombre || p.modelo || 'producto') || 'producto'}-${p.id}`;
 const parseProdId = (seg) => { const m = String(seg || '').match(/-(\d+)$/); return m ? Number(m[1]) : (Number(seg) || null); };
-const RESERVADAS = new Set(['producto', 'info', 'categoria', 'buscar', 'carrito', 'favoritos', 'contacto', 'mi-cuenta', 'panel', 'ingresar', 'registro', 'recuperar', 'preview', 'api', 'og', 'crear-tienda', 'arrepentimiento']);
-const PRIVADAS = new Set(['buscar', 'carrito', 'favoritos', 'mi-cuenta', 'panel', 'ingresar', 'registro', 'recuperar', 'preview']);
+const RESERVADAS = new Set(['producto', 'info', 'categoria', 'buscar', 'carrito', 'favoritos', 'contacto', 'mi-cuenta', 'panel', 'ingresar', 'registro', 'recuperar', 'preview', 'api', 'og', 'crear-tienda', 'arrepentimiento', 'reservar']);
+const PRIVADAS = new Set(['buscar', 'carrito', 'favoritos', 'mi-cuenta', 'panel', 'ingresar', 'registro', 'recuperar', 'preview', 'reservar']);
 
 // Índice de productos y categorías para las direcciones viejas (por tienda, se renueva cada 10 minutos)
 const _indices = new Map();
@@ -146,7 +137,9 @@ function inyectar(html, m) {
   ].filter(Boolean).join('\n');
   // Con función (no con texto): un "$" en el nombre de un producto ya no rompe el HTML
   h = h.replace(/<\/head>/i, () => `${t}\n</head>`);
-  if (m.cuerpo) h = h.replace(/(<div id="root"><\/div>)/, (x) => `${x}\n<noscript>${m.cuerpo}</noscript>`);
+  // El texto va dentro de #root: los robots de IA (ChatGPT, Claude, Perplexity) no ejecutan JavaScript y leen esto.
+  // React lo reemplaza al cargar. Para la gente no se ve (aparece solo si la web tarda más de 2 s o no carga).
+  if (m.cuerpo) h = h.replace(/<div id="root"><\/div>/, () => `<style>.ssr{max-width:960px;margin:0 auto;padding:28px 18px;line-height:1.55;opacity:0;animation:ssrv 0s 2s forwards}.ssr h1{font-size:1.5em;margin:0 0 .4em}.ssr h2{font-size:1.15em;margin:1.2em 0 .4em}.ssr ul{padding-left:1.2em}.ssr a{color:inherit}@keyframes ssrv{to{opacity:1}}</style>\n<div id="root"><div class="ssr">${m.cuerpo}</div></div>`);
   return h;
 }
 
@@ -215,15 +208,17 @@ export default async function handler(req, res) {
     const esInfo = a === 'info';
     const esCategoria = a === 'categoria' && parts[1];
 
-    const [dRes, cRes, pRes, sRes, iRes, kRes, prRes, rRes] = await Promise.all([
+    const esInicio = a === '';
+    const [dRes, cRes, pRes, sRes, iRes, kRes, prRes, rRes, retRes] = await Promise.all([
       pedir(`${apiUrl}/api/design`, { headers }),
       pedir(`${apiUrl}/api/config`, { headers }),
       prodId ? pedir(`${apiUrl}/api/productos/id/${prodId}`, { headers }) : null,
-      esSeccion ? pedir(`${apiUrl}/api/secciones`, { headers }) : null,
-      esInfo ? pedir(`${apiUrl}/api/paginas`, { headers }) : null,
-      (esCategoria || esProducto) ? pedir(`${apiUrl}/api/categorias-info`, { headers }) : null,
+      (esSeccion || esInicio) ? pedir(`${apiUrl}/api/secciones`, { headers }) : null,
+      (esInfo || esProducto || esInicio) ? pedir(`${apiUrl}/api/paginas`, { headers }) : null,
+      (esCategoria || esProducto || esInicio || esSeccion) ? pedir(`${apiUrl}/api/categorias-info`, { headers }) : null,
       prodId ? pedir(`${apiUrl}/api/promociones/activas`, { headers }) : null,
-      a === '' ? pedir(`${apiUrl}/api/redes-sociales`, { headers }) : null,
+      (esInicio || esProducto) ? pedir(`${apiUrl}/api/redes-sociales`, { headers }) : null,
+      (esProducto || esSeccion || esCategoria) ? pedir(`${apiUrl}/api/categorias-retiro`, { headers }) : null,
     ]);
     const design = dRes.data || {};
     const config = cRes.data || {};
@@ -259,6 +254,25 @@ export default async function handler(req, res) {
       cuerpo: '',
     };
     let status = 200;
+    // Datos del local: dirección, horario y WhatsApp (para el texto que leen los robots y para la ficha del negocio)
+    const horario = leerHorario(config.horario_local);
+    const horTxt = horarioTexto(horario) || stripHtml(design.horario || '');
+    const tel = waIntl(design.whatsapp_numero);
+    const negocio = negocioLdBase({ origin, tienda, design, telefono: tel, redes: rRes && rRes.data, horario, descripcion: stripHtml(design.descripcion_tienda || '').slice(0, 300) });
+    const fmtP = (n) => '$ ' + Number(n).toLocaleString('es-AR', { maximumFractionDigits: 0 });
+    const telTxt = tel ? '+' + tel.replace(/^549(\d{2})(\d{4})(\d{4})$/, '54 9 $1 $2-$3') : '';
+    const datosLocal = [
+      design.direccion ? `Dirección: <a href="${esc(mapaUrl(design.direccion))}">${esc(design.direccion)}</a>` : '',
+      horTxt ? `Horario de atención: ${esc(horTxt)}` : '',
+      telTxt ? `WhatsApp: <a href="https://wa.me/${esc(tel)}">${esc(telTxt)}</a>` : '',
+    ].filter(Boolean);
+    const localHtml = datosLocal.length ? `<p>${datosLocal.join('<br>')}</p>` : '';
+    const retiros = retRes && Array.isArray(retRes.data) ? retRes.data : [];
+    const retiroDe = (cat) => { const k = String(cat || '').trim().replace(/\s+/g, ' ').toLowerCase(); return k ? retiros.find(r => String(r.categoria || '').trim().replace(/\s+/g, ' ').toLowerCase() === k) || null : null; };
+    const garantia = paginaGarantia(iRes && iRes.data);
+    const catsInfo = kRes && Array.isArray(kRes.data) ? kRes.data : [];
+    const loc = localidadDe(design.direccion);
+    const retiroTxt = `Solo retiro en el local${loc ? ' en ' + loc : ''}.`;
 
     if (esProducto) {
       const p = pRes && pRes.data;
@@ -273,21 +287,43 @@ export default async function handler(req, res) {
         const pp = precioPublico(p, prRes && Array.isArray(prRes.data) ? prRes.data : []); // igual que la web
         const precio = (pp.moneda && pp.moneda !== 'ARS') ? 0 : pp.precio; // variantes u otra moneda: sin precio único en pesos
         m.precio = precio;
+        // Precio en efectivo (regla de la categoría): solo si es menor que el de transferencia, igual que la web
+        const eft = (!p.usa_variantes && !p.es_preventa && Number(p.precio_eft) > 0 && Number(p.precio_eft) < precio) ? Number(p.precio_eft) : 0;
+        const retiro = p.es_digital ? null : retiroDe(p.categoria);
+        const hay = p.stock > 0 || p.permitir_sin_stock || p.es_digital || p.usa_variantes;
+        if (!resumenDesc(p.descripcion) && precio > 0) {
+          m.desc = `${nom}. ${eft ? `Efectivo ${fmtP(eft)} · Transferencia ${fmtP(precio)}` : fmtP(precio)}${retiro ? '. Retiro en el local' : ''}. ${tienda}.`;
+        }
         // Sin precio en pesos no se declara como producto (Google marca error si un producto no tiene precio)
         const ld = precio > 0 ? { '@type': 'Product', name: nom, description: m.desc } : null;
         if (ld) {
           if (m.image) ld.image = [m.image];
           if (p.sku) ld.sku = p.sku;
           if (p.marca) ld.brand = { '@type': 'Brand', name: p.marca };
-          ld.offers = { '@type': 'Offer', price: precio, priceCurrency: 'ARS', availability: (p.stock > 0 || p.permitir_sin_stock || p.es_digital || p.usa_variantes) ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock', url: m.url, seller: { '@type': 'Organization', '@id': origin + '/#negocio', name: tienda } };
+          if (p.categoria) ld.category = p.categoria;
+          // Un solo precio (el de lista, igual que el catálogo de Google Shopping); el de efectivo va en el texto
+          ld.offers = { '@type': 'Offer', price: precio, priceCurrency: 'ARS', availability: hay ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock', url: m.url, seller: { '@id': origin + '/#negocio' } };
+          if (retiro) { ld.offers.availableDeliveryMethod = 'https://schema.org/OnSitePickup'; ld.offers.availableAtOrFrom = { '@id': origin + '/#negocio' }; }
         }
         // Ruta Inicio > Categoría > Producto (igual que App.jsx)
         const catP = kRes && Array.isArray(kRes.data) ? kRes.data.find(c => c.slug === slugify(p.categoria)) : null;
         const migas = [{ '@type': 'ListItem', position: 1, name: tienda, item: origin + '/' }];
         if (catP) migas.push({ '@type': 'ListItem', position: 2, name: p.categoria, item: `${origin}/categoria/${catP.slug}` });
         migas.push({ '@type': 'ListItem', position: migas.length + 1, name: nom, item: m.url });
-        m.ld = { '@context': 'https://schema.org', '@graph': [...(ld ? [ld] : []), { '@type': 'BreadcrumbList', itemListElement: migas }] };
-        m.cuerpo = `<h1>${esc(nom)}</h1>${dLarga ? `<p>${esc(dLarga)}</p>` : ''}${precio > 0 ? `<p>${p.usa_variantes ? 'desde ' : ''}$ ${esc(precio.toLocaleString('es-AR'))}</p>` : ''}`;
+        m.ld = { '@context': 'https://schema.org', '@graph': [...(ld ? [ld] : []), { '@type': 'BreadcrumbList', itemListElement: migas }, negocio] };
+        const precioHtml = !(precio > 0) ? '' : eft
+          ? `<p>Precio en efectivo: <b>${fmtP(eft)}</b> (${Math.round((1 - eft / precio) * 100)}% menos). Por transferencia: <b>${fmtP(precio)}</b>.</p>`
+          : `<p>Precio: <b>${p.usa_variantes ? 'desde ' : ''}${fmtP(precio)}</b>.</p>`;
+        m.cuerpo = [
+          `<p><a href="/">${esc(tienda)}</a>${catP ? ` › <a href="/categoria/${esc(catP.slug)}">${esc(p.categoria)}</a>` : ''}</p>`,
+          `<h1>${esc(nom)}</h1>`,
+          (p.marca || p.categoria) ? `<p>${[p.marca && `Marca: ${esc(p.marca)}`, p.categoria && `Categoría: ${esc(p.categoria)}`].filter(Boolean).join(' · ')}</p>` : '',
+          precioHtml,
+          `<p>${hay ? 'Disponible.' : 'Sin stock por el momento.'}${retiro ? ` Solo retiro en el local: ${esc(retiro.texto || '')}` : ''}</p>`,
+          resumenDesc(p.descripcion, 1500) ? `<p>${esc(resumenDesc(p.descripcion, 1500))}</p>` : '',
+          localHtml,
+          garantia ? `<p><a href="/info/${esc(slugPagina(garantia))}">${esc(garantia.titulo)}</a></p>` : '',
+        ].filter(Boolean).join('\n');
       } else if (pRes && pRes.status === 404) {
         status = 404; m.noindex = true; m.title = `Producto no disponible | ${tienda}`;
       }
@@ -296,10 +332,33 @@ export default async function handler(req, res) {
       const sec = secs && secs.find(s => s.slug === a || ('s-' + s.id) === a);
       if (sec) {
         m.title = `${sec.nombre} | ${tienda}`;
-        m.desc = `${sec.nombre} — ${tienda}. Envíos a todo el país.`;
+        m.desc = `${sec.nombre} — ${tienda}. ${design.direccion ? `Envíos a todo el país y retiro en el local${loc ? ' en ' + loc : ''}.` : 'Envíos a todo el país.'}`;
         const pag = Number(q.pag) || 1;
         m.url = origin + '/' + (sec.slug || ('s-' + sec.id)) + (() => { const k = new URLSearchParams(); if (tiendaQ) k.set('tienda', tiendaQ); if (pag > 1) k.set('pag', String(pag)); const s = k.toString(); return s ? '?' + s : ''; })();
-        m.cuerpo = `<h1>${esc(sec.nombre)}</h1>`;
+        // Lista de productos de la sección por categoría, con links (los robots de IA la leen sin JavaScript)
+        const lp = await pedir(`${apiUrl}/api/productos?seccion_id=${encodeURIComponent(sec.id)}&limit=400`, { headers }, 4000);
+        const prods = (lp.data && lp.data.productos) || [];
+        const porCat = new Map();
+        for (const p of prods) { const c = p.categoria || 'Otros'; if (!porCat.has(c)) porCat.set(c, []); porCat.get(c).push(p); }
+        const conRetiro = [...porCat.keys()].filter(c => retiroDe(c));
+        m.cuerpo = [
+          `<h1>${esc(sec.nombre)}</h1>`,
+          `<p>${esc(sec.nombre)} de ${esc(tienda)}: ${prods.length} productos${porCat.size ? ` en ${porCat.size} categorías` : ''}.${conRetiro.length ? ` ${esc(conRetiro.join(', '))}: solo retiro en el local.` : ''}</p>`,
+          localHtml,
+          ...[...porCat.entries()].map(([c, ps]) => {
+            const slug = slugify(c); const enInfo = catsInfo.some(k => k.slug === slug);
+            return `<h2>${enInfo ? `<a href="/categoria/${esc(slug)}">${esc(c)}</a>` : esc(c)}</h2><ul>${ps.slice(0, 120).map(p => {
+              const pp = precioPublico(p, []); const pr = (pp.moneda && pp.moneda !== 'ARS') ? 0 : pp.precio;
+              const e = (!p.usa_variantes && Number(p.precio_eft) > 0 && Number(p.precio_eft) < pr) ? Number(p.precio_eft) : 0;
+              return `<li><a href="${esc(productPath(p))}">${esc(p.nombre || p.modelo || 'Producto')}</a>${pr > 0 ? ` — ${e ? `efectivo ${fmtP(e)} / transferencia ${fmtP(pr)}` : fmtP(pr)}` : ''}${p.stock > 0 || p.permitir_sin_stock ? '' : ' (sin stock)'}</li>`;
+            }).join('')}</ul>`;
+          }),
+        ].filter(Boolean).join('\n');
+        m.ld = { '@context': 'https://schema.org', '@graph': [
+          { '@type': 'BreadcrumbList', itemListElement: [{ '@type': 'ListItem', position: 1, name: tienda, item: origin + '/' }, { '@type': 'ListItem', position: 2, name: sec.nombre, item: m.url }] },
+          { '@type': 'ItemList', itemListElement: prods.slice(0, 50).map((p, i) => ({ '@type': 'ListItem', position: i + 1, url: origin + productPath(p) })) },
+          negocio,
+        ] };
       } else if (secs) {
         status = 404; m.noindex = true;
       }
@@ -320,7 +379,7 @@ export default async function handler(req, res) {
       if (cat) {
         const url = origin + '/categoria/' + cat.slug + keep;
         m.title = `${cat.titulo} | ${tienda}`;
-        m.desc = resumenDesc(cat.descripcion) || `${cat.titulo}: ${cat.productos} productos en ${tienda}. Envíos a todo el país.`;
+        m.desc = resumenDesc(cat.descripcion) || `${cat.titulo}: ${cat.productos} productos en ${tienda}. ${(cat.nombres || [cat.titulo]).some(n => retiroDe(n)) ? retiroTxt : 'Envíos a todo el país.'}`;
         m.url = url;
         // Lista de productos con links (Google sigue estos links y encuentra cada ficha)
         const listas = await Promise.all(cat.nombres.map(n => pedir(`${apiUrl}/api/productos?categoria=${encodeURIComponent(n)}&limit=200`, { headers }).then(r => (r.data && r.data.productos) || [])));
@@ -335,7 +394,17 @@ export default async function handler(req, res) {
         status = 404; m.noindex = true;
       }
     } else if (a === '') {
-      m.ld = { '@context': 'https://schema.org', '@graph': [negocioLd(origin, tienda, design, rRes && rRes.data), { '@type': 'WebSite', '@id': origin + '/#web', url: origin + '/', name: tienda, publisher: { '@id': origin + '/#negocio' } }] };
+      m.ld = { '@context': 'https://schema.org', '@graph': [negocio, { '@type': 'WebSite', '@id': origin + '/#web', url: origin + '/', name: tienda, publisher: { '@id': origin + '/#negocio' } }] };
+      // Quiénes son, dónde están y qué venden, con links a secciones y categorías
+      const secs = (sRes && Array.isArray(sRes.data) ? sRes.data : []).filter(x => !x.requiere_aprobacion && x.visible !== false);
+      m.cuerpo = [
+        `<h1>${esc(tienda)}</h1>`,
+        m.desc ? `<p>${esc(m.desc)}</p>` : '',
+        localHtml,
+        secs.length ? `<h2>Secciones</h2><ul>${secs.map(x => `<li><a href="/${esc(x.slug || ('s-' + x.id))}">${esc(x.nombre)}</a></li>`).join('')}</ul>` : '',
+        catsInfo.length ? `<h2>Categorías</h2><ul>${catsInfo.slice(0, 150).map(c => `<li><a href="/categoria/${esc(c.slug)}">${esc(c.titulo)}</a> (${c.productos})</li>`).join('')}</ul>` : '',
+        garantia ? `<p><a href="/info/${esc(slugPagina(garantia))}">${esc(garantia.titulo)}</a></p>` : '',
+      ].filter(Boolean).join('\n');
     } else if (a === 'contacto') {
       m.title = `Contacto | ${tienda}`;
     } else if (parts.length >= 2 && a !== 'info') {

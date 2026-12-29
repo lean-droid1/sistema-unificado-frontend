@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo, createContext, useCo
 import { createPortal } from 'react-dom';
 import * as api from './api';
 import { precioPublico } from '../api/_precio.js';
+import { negocioLd, leerHorario, localidadDe } from '../api/_ld.js';
 import { trackBusqueda } from './tracker';
 import { GraduationCap, CalendarDays, ChevronDown, SlidersHorizontal, Check, Store, Search, Undo2, Trash2, ClipboardList, Share2, FlaskConical, Truck, Shield, CreditCard, Clock, Star, Lock, Zap, Package, Heart, ThumbsUp, CheckCircle, Gift, Headphones, Phone, Mail, MapPin, Globe, Award, BadgeCheck, ShoppingCart, Tag, Percent, RefreshCw, Send, Eye, Users, Wrench, Wifi, Battery, Cpu, Monitor, Smartphone, Camera, Bookmark, Bell, MessageCircle, HelpCircle, Info, AlertCircle, AlertTriangle, Archive, BarChart3, DollarSign, FileText, History, Lightbulb, Printer, Receipt, Ticket, User, Wallet, XCircle, EyeOff, Ban, X, ChevronLeft, ChevronRight, ImagePlus, LayoutList, SquareKanban, ArrowLeft, Minus, Plus, Maximize2, Link2, Layers } from 'lucide-react';
 
@@ -187,7 +188,7 @@ const resumenDesc = (s, max = 160) => {
 };
 
 // ─── ROUTING: URLs reales (SEO + compartir + back-button) ───
-const RUTAS_RESERVADAS = new Set(['producto', 'info', 'categoria', 'buscar', 'carrito', 'favoritos', 'contacto', 'arrepentimiento', 'mi-cuenta', 'panel', 'ingresar', 'registro', 'recuperar', 'preview', 'api', 'og', 'crear-tienda']);
+const RUTAS_RESERVADAS = new Set(['producto', 'info', 'categoria', 'buscar', 'carrito', 'favoritos', 'contacto', 'arrepentimiento', 'reservar', 'mi-cuenta', 'panel', 'ingresar', 'registro', 'recuperar', 'preview', 'api', 'og', 'crear-tienda']);
 const slugify = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').slice(0, 60).replace(/-+$/, '');
 const slugPagina = (p) => slugify(p.slug || p.titulo) || String(p.id); // páginas informativas: /info/<slug>
 const productPath = (p) => `/producto/${slugify(p.nombre || p.modelo || 'producto') || 'producto'}-${p.id}`;
@@ -204,6 +205,7 @@ function buildPath(page, o = {}) {
   else if (page === 'favoritos') base = '/favoritos';
   else if (page === 'contacto') base = '/contacto';
   else if (page === 'arrepentimiento') base = '/arrepentimiento';
+  else if (page === 'reservar') base = '/reservar';
   else if (page === 'info') base = '/info' + (info ? '/' + info : '');
   else if (page === 'categoria' && cat) base = '/categoria/' + cat;
   else if (page === 'account') base = '/mi-cuenta';
@@ -227,6 +229,7 @@ function parsePath(pathname, search, secciones = []) {
   if (a === 'favoritos') return { page: 'favoritos' };
   if (a === 'contacto') return { page: 'contacto' };
   if (a === 'arrepentimiento') return { page: 'arrepentimiento' };
+  if (a === 'reservar') return { page: 'reservar' };
   if (a === 'info') return { page: 'info', info: parts[1] || '' };
   if (a === 'categoria' && parts[1]) return { page: 'categoria', cat: parts[1] };
   if (a === 'mi-cuenta') return { page: 'account' };
@@ -637,7 +640,7 @@ export default function App() {
       if (params.get('producto') || params.get('buscar')) return 'landing';
       // Ruta real (path): resolver páginas estáticas al toque; producto/búsqueda/sección se cargan en el init async
       const r = parsePath(window.location.pathname, window.location.search, []);
-      if (['cart', 'favoritos', 'contacto', 'arrepentimiento', 'info', 'categoria', 'account', 'admin', 'login', 'register', 'forgot'].includes(r.page)) return r.page;
+      if (['cart', 'favoritos', 'contacto', 'arrepentimiento', 'reservar', 'info', 'categoria', 'account', 'admin', 'login', 'register', 'forgot'].includes(r.page)) return r.page;
       if (r.page === 'product' || r.page === 'search') return 'landing';
     }
     // Búsqueda/producto/sección dependen de la URL: sin ella se abría una búsqueda vacía al entrar al inicio
@@ -1120,32 +1123,38 @@ export default function App() {
       // Mismo precio público que el servidor (render.js) y el feed de Google: oferta, promociones y preventa
       const pp = precioPublico(p, promosGlobal);
       const precio = (pp.moneda && pp.moneda !== 'ARS') ? 0 : (Number(pp.precio) || 0);
+      const retiro = !!retiroDe(p);
+      // Sin descripción: nombre, precios y retiro (lo mismo que arma render.js para los robots)
+      if (!resumenDesc(p.descripcion) && precio > 0) {
+        const eft = (!p.usa_variantes && !p.es_preventa && Number(p.precio_eft) > 0 && Number(p.precio_eft) < precio) ? Number(p.precio_eft) : 0;
+        const f = (n) => '$ ' + Number(n).toLocaleString('es-AR', { maximumFractionDigits: 0 });
+        desc = `${nom}. ${eft ? `Efectivo ${f(eft)} · Transferencia ${f(precio)}` : f(precio)}${retiro ? '. Retiro en el local' : ''}. ${tienda}.`;
+      }
       // Sin precio en pesos no se declara como producto: Google marca error si un producto no tiene precio
       const prod = precio > 0 ? { '@type': 'Product', name: nom, description: desc } : null;
       if (prod) {
         if (image) prod.image = [image];
         if (p.sku) prod.sku = p.sku;
         if (p.marca) prod.brand = { '@type': 'Brand', name: p.marca };
-        prod.offers = { '@type': 'Offer', price: precio, priceCurrency: 'ARS', availability: (p.stock > 0 || p.permitir_sin_stock || p.es_digital || p.usa_variantes) ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock', seller: { '@type': 'Organization', '@id': origin + '/#negocio', name: tienda }, url };
+        if (p.categoria) prod.category = p.categoria;
+        prod.offers = { '@type': 'Offer', price: precio, priceCurrency: 'ARS', availability: (p.stock > 0 || p.permitir_sin_stock || p.es_digital || p.usa_variantes) ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock', seller: { '@id': origin + '/#negocio' }, url };
+        if (retiro) { prod.offers.availableDeliveryMethod = 'https://schema.org/OnSitePickup'; prod.offers.availableAtOrFrom = { '@id': origin + '/#negocio' }; }
       }
       // Ruta Inicio > Categoría > Producto (Google la muestra en el resultado)
       const secP = secciones.find(s => String(s.id) === String(p.seccion_id));
       const migas = [{ '@type': 'ListItem', position: 1, name: tienda, item: origin + '/' }];
       if (p.categoria && slugify(p.categoria) && !secP?.requiere_aprobacion) migas.push({ '@type': 'ListItem', position: 2, name: p.categoria, item: `${origin}/categoria/${slugify(p.categoria)}` });
       migas.push({ '@type': 'ListItem', position: migas.length + 1, name: nom, item: url });
-      ld = { '@context': 'https://schema.org', '@graph': [...(prod ? [prod] : []), { '@type': 'BreadcrumbList', itemListElement: migas }] };
+      const tel = waIntl(design.whatsapp_numero);
+      ld = { '@context': 'https://schema.org', '@graph': [...(prod ? [prod] : []), { '@type': 'BreadcrumbList', itemListElement: migas }, negocioLd({ origin, tienda, design, telefono: tel, redes: redesSociales, horario: leerHorario(config.horario_local), descripcion: stripHtml(design.descripcion_tienda || '').slice(0, 300) })] };
     } else if (page === 'landing') {
       // Datos del negocio para Google (nombre, logo, contacto, dirección y redes)
-      const negocio = { '@type': 'Store', '@id': origin + '/#negocio', name: tienda, url: origin + '/' };
-      if (design.logo_url) { negocio.logo = design.logo_url; negocio.image = design.logo_url; }
-      const tel = waIntl(design.whatsapp_numero); if (tel) negocio.telephone = '+' + tel;
-      if (design.email_contacto) negocio.email = design.email_contacto;
-      if (design.direccion) negocio.address = { '@type': 'PostalAddress', streetAddress: design.direccion, addressCountry: 'AR' };
-      const redes = (redesSociales || []).filter(r => r.activo && /^https?:\/\//.test(r.url || '')).map(r => r.url); if (redes.length) negocio.sameAs = redes;
+      // Dirección, horario, contacto y redes: el mismo armado que usa render.js (api/_ld.js)
+      const negocio = negocioLd({ origin, tienda, design, telefono: waIntl(design.whatsapp_numero), redes: redesSociales, horario: leerHorario(config.horario_local), descripcion: stripHtml(design.descripcion_tienda || '').slice(0, 300) });
       ld = { '@context': 'https://schema.org', '@graph': [negocio, { '@type': 'WebSite', '@id': origin + '/#web', url: origin + '/', name: tienda, publisher: { '@id': origin + '/#negocio' } }] };
     } else if (page === 'section' && seccionActual) {
       title = `${seccionActual.nombre} | ${tienda}`;
-      desc = `${seccionActual.nombre} — ${tienda}. Envíos a todo el país.`;
+      { const loc = localidadDe(design.direccion); desc = `${seccionActual.nombre} — ${tienda}. ${design.direccion ? `Envíos a todo el país y retiro en el local${loc ? ' en ' + loc : ''}.` : 'Envíos a todo el país.'}`; }
     } else if (page === 'search' && globalSearch) {
       title = `${globalSearch} | ${tienda}`;
       desc = `Resultados para "${globalSearch}" en ${tienda}.`;
@@ -1164,7 +1173,7 @@ export default function App() {
     if (image) upsertMeta('meta[name="twitter:image"]', 'name', 'twitter:image', image);
     setCanonical(url);
     setJsonLd(ld);
-  }, [page, selectedProduct?.id, seccionActual?.id, globalSearch, design, config, loading, redesSociales, secciones, promosGlobal, user?.id, user?.es_owner]);
+  }, [page, selectedProduct?.id, seccionActual?.id, globalSearch, design, config, loading, redesSociales, secciones, promosGlobal, catsRetiro, user?.id, user?.es_owner]);
 
   // Favoritos (uno solo para toda la tienda: el corazón queda igual en todas las tarjetas)
   const [favIds, setFavIds] = useState(() => new Set());
@@ -1352,6 +1361,7 @@ export default function App() {
       case 'categoria': return <CategoriaPage />;
       case 'contacto': return <ContactoPage />;
       case 'arrepentimiento': return <ArrepentimientoPage />;
+      case 'reservar': return <ReservaRapidaPage />;
       case 'favoritos': return user ? <FavoritosPage /> : <LoginPage />;
       case 'search': return <SearchResultsPage />;
       case 'maintenance': return <MaintenancePage />;
@@ -1856,7 +1866,7 @@ function AsistenteChat({ onCerrar, onPersona, pendiente, onPendienteUsado }) {
     try {
       const viendo = page === 'product' && selectedProduct ? (selectedProduct.nombre || selectedProduct.modelo || '') : '';
       const r = await api.iaChat(iaSesion(), texto, viendo);
-      setMsgs(m => [...m, { de: 'ia', texto: r.texto, productos: r.productos || [], derivar: r.derivar || null }]);
+      setMsgs(m => [...m, { de: 'ia', texto: r.texto, productos: r.productos || [], derivar: r.derivar || null, reserva: r.reserva || null }]);
       try { localStorage.setItem('gm_ia_ultimo', String(Date.now())); } catch {}
     } catch (e) {
       setMsgs(m => [...m, { de: 'ia', texto: e.message || 'No pude responder. Probá de nuevo.', error: true }]);
@@ -1905,6 +1915,9 @@ function AsistenteChat({ onCerrar, onPersona, pendiente, onPendienteUsado }) {
                   <div className="ia-card-acc">{p.stock > 0 ? <button type="button" className="ia-btn-res" onClick={() => reservar(p)}>Reservar</button> : <button type="button" className="ia-btn-ver" onClick={() => ver(p)}>{p.en_prueba > 0 ? 'Avisame si se libera' : 'Avisame cuando entre'}</button>}<button type="button" className="ia-btn-ver" onClick={() => ver(p)}>Ver</button></div>
                 </div>
               </div>))}</div>}
+            {m.reserva && (m.reserva.pedidos || []).map(x => (
+              <div key={x.id} className="ia-reserva"><CheckCircle size={16} /><div><b>Reserva {x.numero}</b><small>{fmtARS(x.total)} · pagás con {String(m.reserva.metodo || '').toLowerCase()}{x.vence_txt ? ` · retirala ${x.vence_txt}` : ''}</small></div></div>
+            ))}
             {m.derivar && m.derivar.url && <a className="ia-btn-wa" href={m.derivar.url} target="_blank" rel="noopener noreferrer"><MessageCircle size={15} /> Seguir por WhatsApp con un vendedor</a>}
           </div>
         ))}
@@ -2247,7 +2260,7 @@ function ContactoPage() {
 
 // ─── PÁGINA DE CATEGORÍA (/categoria/<slug>): para que Google encuentre "microscopios", "estaciones de soldado"... ───
 function CategoriaPage() {
-  const { nav, catSlug, design, toast } = useContext(Ctx);
+  const { nav, catSlug, design, toast, catsRetiro } = useContext(Ctx);
   const minimos = useMinimosCat();
   const [cats, setCats] = useState(null);
   const [prods, setProds] = useState(null);
@@ -2271,7 +2284,9 @@ function CategoriaPage() {
     const tienda = design.nombre_tienda || 'Tienda';
     const url = window.location.origin + '/categoria/' + cat.slug;
     document.title = `${cat.titulo} | ${tienda}`;
-    const desc = resumenDesc(cat.descripcion) || `${cat.titulo}: ${cat.productos} productos en ${tienda}. Envíos a todo el país.`;
+    const soloRet = (cat.nombres || [cat.titulo]).some(n => catsRetiro && catsRetiro[claveCatF(n)]);
+    const loc = localidadDe(design.direccion);
+    const desc = resumenDesc(cat.descripcion) || `${cat.titulo}: ${cat.productos} productos en ${tienda}. ${soloRet ? `Solo retiro en el local${loc ? ' en ' + loc : ''}.` : 'Envíos a todo el país.'}`;
     upsertMeta('meta[name="description"]', 'name', 'description', desc);
     upsertMeta('meta[property="og:title"]', 'property', 'og:title', document.title);
     upsertMeta('meta[property="og:description"]', 'property', 'og:description', desc);
@@ -2281,7 +2296,7 @@ function CategoriaPage() {
       { '@type': 'ListItem', position: 1, name: tienda, item: window.location.origin + '/' },
       { '@type': 'ListItem', position: 2, name: cat.titulo, item: url },
     ] });
-  }, [cat?.slug, cat?.titulo, design.nombre_tienda]);
+  }, [cat?.slug, cat?.titulo, design.nombre_tienda, design.direccion, catsRetiro]);
 
   if (cats && !cat) return (
     <div style={{ maxWidth: 800, margin: '0 auto', padding: '40px 16px' }}>
@@ -3642,7 +3657,7 @@ function EnvioCalculadorProducto({ producto, varianteId, qty }) {
   );
 }
 
-function CheckoutModal({ user, cot: cotCarrito, entregaTipo, cp, metodos, config, testMode, onConfirm, onClose, recotizar }) {
+function CheckoutModal({ user, cot: cotCarrito, entregaTipo, cp, metodos, config, testMode, onConfirm, onClose, recotizar, pagoInicial }) {
   const { toast, secciones } = useContext(Ctx);
   const secsAviso = (cotCarrito.secciones || []).map(cs => (secciones || []).find(x => String(x.id) === String(cs.seccion_id))).filter(x => x && avisoLineas(x).length);
   const [aceptaAviso, setAceptaAviso] = useState(false);
@@ -3654,7 +3669,10 @@ function CheckoutModal({ user, cot: cotCarrito, entregaTipo, cp, metodos, config
     necesita: false, tipo: 'consumidor_final', razon_social: user?.nombre_fantasia || user?.nombre || '',
     cuit_dni: '', condicion_iva: 'consumidor_final', domicilio_fiscal: '',
   });
-  const [metodoPago, setMetodoPago] = useState(metodos && metodos[0] ? (metodos[0].nombre || metodos[0]) : 'Transferencia');
+  // Si el carrito tiene productos con precio en efectivo (repuestos del local), queda marcado Efectivo
+  const ahorroEft = (cotCarrito.secciones || []).reduce((t, x) => t + (Number(x.ahorro_efectivo) || 0), 0);
+  const metodoEft = (metodos || []).map(m => m.nombre || m).find(n => /efectivo|contado/i.test(n));
+  const [metodoPago, setMetodoPago] = useState(pagoInicial || (ahorroEft > 0 && metodoEft ? metodoEft : (metodos && metodos[0] ? (metodos[0].nombre || metodos[0]) : 'Transferencia')));
   const [notas, setNotas] = useState('');
   // Con el medio de pago elegido se vuelve a cotizar en el servidor (ej. descuento por transferencia)
   const [cotPago, setCotPago] = useState(null);
@@ -3795,7 +3813,7 @@ function CheckoutModal({ user, cot: cotCarrito, entregaTipo, cp, metodos, config
                         <input type="radio" checked={metodoPago === nombre} onChange={() => setMetodoPago(nombre)} />
                         <span className="pago-opt-ico"><RenderIcon value={m.icono} size={18} /></span>
                         <div>
-                          <div className="pago-opt-nombre">{nombre}{pctPago(nombre) > 0 && !conAlumno && <span className="pago-opt-off">−{pctPago(nombre)}%</span>}</div>
+                          <div className="pago-opt-nombre">{nombre}{pctPago(nombre) > 0 && !conAlumno && <span className="pago-opt-off">−{pctPago(nombre)}%</span>}{nombre === metodoEft && ahorroEft > 0 && !conAlumno && <span className="pago-opt-off">ahorrás {fmtARS(ahorroEft)}</span>}</div>
                           {(m.descripcion || m.instrucciones) && <div className="pago-opt-desc">{m.descripcion || m.instrucciones}</div>}
                         </div>
                       </label>
@@ -3970,6 +3988,15 @@ function CartPage() {
   useEffect(() => { if (!user) { setMiProfe(null); setUsarSaldo(false); return; } api.getProfeMi().then(setMiProfe).catch(() => setMiProfe(null)); }, [user?.id]);
   const [, setTick] = useState(0); // refresca la cuenta regresiva del cupón
   const [metodos, setMetodos] = useState([]);
+  // Cómo paga (efectivo o transferencia) cuando hay repuestos con precio en efectivo: se elige en el carrito, como en la reserva por WhatsApp
+  const [pagoCart, setPagoCartRaw] = useState(() => { try { return localStorage.getItem('gm_pago_cart') || ''; } catch { return ''; } });
+  const setPagoCart = (v) => { setPagoCartRaw(v); try { localStorage.setItem('gm_pago_cart', v); } catch {} };
+  const nombresMetodos = (metodos || []).map(m => m.nombre || m);
+  const metodoEftCart = nombresMetodos.find(n => /efectivo|contado/i.test(n)) || '';
+  const metodoTrfCart = nombresMetodos.find(n => /transfer/i.test(n)) || nombresMetodos.find(n => n !== metodoEftCart) || '';
+  const [hayEft, setHayEft] = useState(false);
+  const eligePago = hayEft && !!metodoEftCart && !!metodoTrfCart;
+  const metodoCart = eligePago && pagoCart ? (pagoCart === 'efectivo' ? metodoEftCart : metodoTrfCart) : '';
   const [entregaTipo, setEntregaTipo] = useState(() => localStorage.getItem('gm_entrega_tipo') || 'envio');
   const [cp, setCp] = useState(() => localStorage.getItem('gm_cp') || '');
   const [cpInput, setCpInput] = useState(() => localStorage.getItem('gm_cp') || '');
@@ -4002,14 +4029,14 @@ function CartPage() {
     const t = setTimeout(async () => {
       try {
         const r = await api.cotizarCarrito({
-          entrega: { tipo: entregaTipo, cp }, cupon, usar_saldo: usarSaldo,
+          entrega: { tipo: entregaTipo, cp }, cupon, usar_saldo: usarSaldo, ...(metodoCart ? { metodo_pago: metodoCart } : {}),
           secciones: seccionesConItems.map(sec => ({
             seccion_id: sec.id, envio_id: envioSel[sec.id] || null,
             items: allItems.filter(i => i.seccion_id === sec.id).map(i => ({ producto_id: i.id, variante_id: i.variante_id || null, cantidad: i.qty })),
           })),
         });
         if (seq !== reqSeq.current) return;
-        setCot(r); setCotError('');
+        setCot(r); setCotError(''); setHayEft((r.secciones || []).some(x => Number(x.ahorro_efectivo) > 0));
         if (cupon && r.cupon && !r.cupon.ok) {
           const esPend = cupon === cuponPend;
           // Sin sesión, el cupón personal queda guardado hasta que ingrese
@@ -4053,7 +4080,7 @@ function CartPage() {
       }
     }, 250);
     return () => clearTimeout(t);
-  }, [itemsKey, entregaTipo, cp, cupon, envioKey, user?.id, usarSaldo]);
+  }, [itemsKey, entregaTipo, cp, cupon, envioKey, user?.id, usarSaldo, metodoCart]);
 
   // Pop-up de carrito mixto: una vez por pedido (mientras el carrito tenga 2+ tiendas)
   useEffect(() => {
@@ -4097,7 +4124,8 @@ function CartPage() {
   const totales = cot?.totales || { subtotal: 0, envio: 0, descuento: 0, total: 0, total_usdt: 0 };
   const necesitaCp = entregaTipo === 'envio' && (cot?.secciones || []).some(s => s.requiere_envio && s.envio.opciones.length > 0) && !cp;
   const errores = cot?.errores || [];
-  const puedeSeguir = !!cot && !cotizando && !cotError && !errores.length && !necesitaCp;
+  const faltaPago = eligePago && !pagoCart;
+  const puedeSeguir = !!cot && !cotizando && !cotError && !errores.length && !necesitaCp && !faltaPago;
   const ahorro = (cot?.secciones || []).reduce((a, s) => a + s.items.filter(i => i.moneda === 'ARS').reduce((b, i) => b + Math.max(0, i.precio_base - i.precio_unitario) * i.cantidad, 0), 0);
 
   const aplicarCp = () => {
@@ -4176,7 +4204,7 @@ function CartPage() {
       {testMode && <div className="test-pill"><FlaskConical size={13} /> MODO PRUEBA — los pedidos se marcan como test</div>}
       {exito && <PedidoExitoModal exito={exito} config={config} onClose={() => { setExito(null); nav('landing'); }} />}
       {showCheckout && cot && (
-        <CheckoutModal user={user} cot={cot} entregaTipo={entregaTipo} cp={cp} metodos={metodos} config={config} testMode={testMode}
+        <CheckoutModal user={user} cot={cot} entregaTipo={entregaTipo} cp={cp} metodos={metodos} config={config} testMode={testMode} pagoInicial={metodoCart}
           onConfirm={checkout} onClose={() => setShowCheckout(false)}
           recotizar={(metodo) => api.cotizarCarrito({
             entrega: { tipo: entregaTipo, cp }, cupon, metodo_pago: metodo, usar_saldo: usarSaldo,
@@ -4269,14 +4297,16 @@ function CartPage() {
                     {i.variante_label && <div className="cart-line-var">{i.variante_label}</div>}
                     {retiro && <div className="cart-line-retiro"><Store size={12} /> Sin envío · solo retiro en el local</div>}
                     {nd ? <div className="cart-line-nd"><AlertCircle size={13} /> Ingresá con tu cuenta mayorista para comprarlo</div>
-                      : <div className="cart-line-pu">{mon === 'ARS' && base > pu ? <><s>{fmtARS(base)}</s> <b>{fmtARS(pu)}</b></> : fmtMon(pu, mon)} c/u</div>}
+                      : si && Number(si.precio_eft) > 0 && mon === 'ARS'
+                        ? <div className={`cart-line-pu cart-line-dual${metodoCart ? ` elegido-${pagoCart}` : ''}`}><span><b>{fmtARS(si.precio_eft)}</b> en efectivo</span><span>{fmtARS(pu)} por transferencia</span></div>
+                        : <div className="cart-line-pu">{mon === 'ARS' && base > pu ? <><s>{fmtARS(base)}</s> <b>{fmtARS(pu)}</b></> : fmtMon(pu, mon)} c/u</div>}
                   </div>
                   <div className="qty-ctl">
                     <button onClick={() => updateCartQty(sec.id, i.id, i.qty - 1, i.variante_id)} aria-label="Restar uno">−</button>
                     <input type="number" min="1" value={i.qty} onChange={e => { const v = parseInt(e.target.value) || 1; updateCartQty(sec.id, i.id, Math.max(1, v), i.variante_id); }} aria-label="Cantidad" />
                     <button onClick={() => updateCartQty(sec.id, i.id, i.qty + 1, i.variante_id)} aria-label="Sumar uno">+</button>
                   </div>
-                  <span className="cart-line-total">{nd ? '—' : si ? fmtMon(pu * i.qty, mon) : '…'}</span>
+                  <span className="cart-line-total">{nd ? '—' : si ? fmtMon((metodoCart && pagoCart === 'efectivo' && Number(si.precio_eft) > 0 && mon === 'ARS' ? Number(si.precio_eft) : pu) * i.qty, mon) : '…'}</span>
                   <button onClick={() => removeFromCart(sec.id, i.id, i.variante_id)} className="cart-line-del" aria-label="Quitar del carrito"><Trash2 size={15} /></button>
                 </div>
               );
@@ -4285,6 +4315,7 @@ function CartPage() {
           <section key={sec.id} className="cart-sec">
             <h3 className="cart-sec-t">{sec.nombre} <span>{secItems.length} {secItems.length === 1 ? 'producto' : 'productos'}</span></h3>
 
+            {s?.sin_minimo_por_retiro && <div className="meta-msg ok cart-sin-min"><Store size={14} /> Sin compra mínima: estos repuestos se reservan para retirar en el local.</div>}
             {(minEnvio > 0 || gratis > 0) && s && (
               <div className="meta-bar">
                 <div className="meta-track"><div className={`meta-fill${llegoGratis ? ' ok' : ''}`} style={{ width: `${pct}%` }} />
@@ -4382,6 +4413,17 @@ function CartPage() {
         )}
       </div>
 
+      {eligePago && (
+        <div className={`cart-pago${faltaPago ? ' falta' : ''}`}>
+          <div className="cart-pago-t"><Wallet size={16} /> ¿Cómo pagás?</div>
+          <div className="cart-pago-ops">
+            <button type="button" className={pagoCart === 'efectivo' ? 'sel' : ''} onClick={() => setPagoCart('efectivo')}><span>Efectivo</span><small>Ahorrás {fmtARS((cot?.secciones || []).reduce((t, x) => t + (Number(x.ahorro_efectivo) || 0), 0))}</small></button>
+            <button type="button" className={pagoCart === 'transferencia' ? 'sel' : ''} onClick={() => setPagoCart('transferencia')}><span>Transferencia</span><small>Precio de lista</small></button>
+          </div>
+          {entregaTipo === 'retiro' && <p className="cart-pago-nota">Si cambiás de idea, lo cambiás cuando lo retirás en el local.</p>}
+        </div>
+      )}
+
       <div className="cart-totales">
         {cot && cot.secciones.length > 1 && cot.secciones.map(s => (
           <div key={s.seccion_id} className="cart-tot-l muted"><span>{s.nombre}</span><span>{fmtARS(s.total)}</span></div>
@@ -4389,6 +4431,7 @@ function CartPage() {
         <div className="cart-tot-l"><span>Productos</span><span>{fmtARS(totales.subtotal)}</span></div>
         {ahorro > 0 && <div className="cart-tot-l ok small"><span>Ya incluye {fmtARS(ahorro)} de descuentos</span><span /></div>}
         {entregaTipo === 'envio' && <div className="cart-tot-l"><span>Envío</span><span>{totales.envio > 0 ? fmtARS(totales.envio) : (cp ? 'Gratis / a coordinar' : 'Ingresá tu CP')}</span></div>}
+        {metodoCart && totales.descuento_pago > 0 && <div className="cart-tot-l ok"><span>{pagoCart === 'efectivo' ? 'Pagando en efectivo' : `Pagando con ${metodoCart.toLowerCase()}`}</span><span>-{fmtARS(totales.descuento_pago)}</span></div>}
         {totales.descuento > 0 && <div className="cart-tot-l ok"><span>{cot?.cupon?.tipo === 'profe' ? (cot.cupon.propio ? 'Código de profe' : 'Descuento alumno') : 'Cupón'}</span><span>-{fmtARS(totales.descuento)}</span></div>}
         {totales.saldo_usado > 0 && <div className="cart-tot-l ok"><span>Saldo a favor</span><span>-{fmtARS(totales.saldo_usado)}</span></div>}
         <div className="cart-tot-sep" />
@@ -4406,7 +4449,7 @@ function CartPage() {
       )}
 
       <button onClick={abrirCheckout} disabled={!puedeSeguir} className="btn btn-primary cart-cta">
-        {cotizando ? 'Calculando…' : !puedeSeguir ? <><Lock size={15} /> Completá lo que falta</> : (testMode ? 'Continuar (prueba) →' : 'Continuar al checkout →')}
+        {cotizando ? 'Calculando…' : !puedeSeguir ? <><Lock size={15} /> {faltaPago && !errores.length && !necesitaCp && !cotError ? 'Elegí efectivo o transferencia' : 'Completá lo que falta'}</> : (testMode ? 'Continuar (prueba) →' : 'Continuar al checkout →')}
       </button>
 
       <div className="cart-sec-actions">
@@ -4503,8 +4546,8 @@ function _quitarFondo(img, tol = 42) {
   } catch (e) { return null; } // foto sin permiso de lectura (CORS)
 }
 // Versión del diseño de la imagen para redes (se muestra en el modal). Para volver a una versión, restaurar
-// drawRedesImagen/ImagenRedesModal desde su commit: v1 5c79a39 · v2 fa5b303 · v3 11d1940
-const REDES_VERSION = 3;
+// drawRedesImagen/ImagenRedesModal desde su commit: v1 5c79a39 · v2 fa5b303 · v3 11d1940 · v4: efectivo y transferencia, llamado por WhatsApp, recorte
+const REDES_VERSION = 4;
 // Achica una imagen (al estirarla después queda suave, sin detalle): para el logo de fondo
 function _suave(img, ancho = 300) {
   try {
@@ -4512,6 +4555,16 @@ function _suave(img, ancho = 300) {
     const sc = Math.min(1, ancho / img.width);
     const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.width * sc)); c.height = Math.max(1, Math.round(img.height * sc));
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return c;
+  } catch (e) { return img; }
+}
+// Recorta la parte de abajo de la foto (p. ej. el reflejo que traen algunas fotos de proveedor)
+function _recortarAbajo(img, frac) {
+  try {
+    if (!img || !img.width || !(frac > 0)) return img;
+    const h = Math.max(1, Math.round(img.height * (1 - frac)));
+    const c = document.createElement('canvas'); c.width = img.width; c.height = h;
+    c.getContext('2d').drawImage(img, 0, 0, img.width, h, 0, 0, img.width, h);
     return c;
   } catch (e) { return img; }
 }
@@ -4526,7 +4579,8 @@ function _tapa(alfa, iw, ih, c, rects) {
   return false;
 }
 function drawRedesImagen(canvas, o) {
-  const { formato, estilo = 'oferta', imgEl, imgSF, logoEl, logoSF, logoMA, logoFondo, nombre, marca, precioStr, precioViejo, descuento, ahorroStr, chips = [], titular, storeName, dominio, whatsapp } = o;
+  const { formato, estilo = 'oferta', imgEl, imgSF, logoEl, logoSF, logoMA, logoFondo, nombre, marca, precioStr, precioViejo, descuento, ahorroStr, chips = [], titular, storeName, dominio, whatsapp, precioEft = '', eftPct = 0, cta = 'wa' } = o;
+  const dual = !!precioEft; // precio en efectivo grande y el de transferencia al lado
   let primary = '#4A69E2';
   try { const c = getComputedStyle(document.documentElement).getPropertyValue('--primary').trim(); if (c) primary = c; } catch (e) {}
   const E = { ...REDES_ESTILOS[estilo] || REDES_ESTILOS.oferta };
@@ -4543,7 +4597,7 @@ function drawRedesImagen(canvas, o) {
   // Historias: Instagram tapa ~180 px arriba (perfil) y abajo (responder): ahí no va nada importante
   const safeTop = story ? 180 : 0, safeBot = story ? 180 : 0;
   // Barra de arriba (se dibuja al final, encima de todo): logo (o nombre de la tienda) + texto destacado
-  const topY = story ? safeTop : 34, topH = story ? 92 : 74, headBot = topY + topH;
+  const topY = story ? safeTop : 34, topH = story ? 118 : 74, headBot = topY + topH;
   const logoTop = logoSF || logoEl;
   let logoRect = null, titRect = null;
   const th = story ? 72 : 60, tf = F(900, story ? 36 : 30);
@@ -4552,17 +4606,17 @@ function drawRedesImagen(canvas, o) {
   if (titular) { ctx.font = tf; const tw = ctx.measureText(titular.toUpperCase()).width + 56; titRect = { x: W - P - tw, y: topY + (topH - th) / 2, w: tw, h: th }; }
   // Se arma de abajo hacia arriba: pie → precio → (beneficios) → nombre → marca + beneficios; la foto ocupa lo que queda
   const pieH = story ? 150 : 80, pieY = H - safeBot - pieH;
-  const tagH = story ? 124 : 92, tagY = pieY - (story ? 32 : 20) - tagH;
+  const tagH = dual ? (story ? 168 : 120) : (story ? 132 : 92), tagY = pieY - (story ? 32 : 20) - tagH;
   const chipH = story ? 54 : 42, cf = F(800, story ? 26 : 21), cpad = story ? 22 : 18;
   ctx.font = cf;
   const chipsW = chips.reduce((a, c) => a + ctx.measureText(c).width + cpad * 2, 0) + Math.max(0, chips.length - 1) * 12;
-  const marcaSize = story ? 30 : 24, marcaTxt = marca ? String(marca).toUpperCase() : '';
+  const marcaSize = story ? 34 : 24, marcaTxt = marca ? String(marca).toUpperCase() : '';
   ctx.font = F(900, marcaSize); const marcaW = marcaTxt ? ctx.measureText(marcaTxt).width : 0;
   // Los beneficios van en la misma fila que la marca si entran (ahorra una fila y la foto queda más grande)
   const chipsEnFila = chips.length > 0 && marcaW + (marcaTxt ? 32 : 0) + chipsW <= W - P * 2;
   let base = tagY - (story ? 26 : 16), chipsY = null, chipsX = P;
   if (chips.length && !chipsEnFila) { chipsY = base - chipH; base = chipsY - (story ? 24 : 14); }
-  const nameSize = story ? 50 : 38, lineH = story ? 58 : 45;
+  const nameSize = story ? 58 : 38, lineH = story ? 66 : 45;
   ctx.font = F(800, nameSize);
   const lineas = _wrapText(ctx, nombre, W - P * 2, story ? 3 : 2);
   const lastBase = base - 6, firstBase = lastBase - (lineas.length - 1) * lineH;
@@ -4639,8 +4693,9 @@ function drawRedesImagen(canvas, o) {
   ctx.fillStyle = E.pieTexto;
   if (story) {
     ctx.textAlign = 'center';
-    ctx.font = F(900, 38); ctx.fillText('TOCÁ EL LINK PARA COMPRAR', W / 2, pieY + 62);
-    ctx.font = F(600, 29); ctx.globalAlpha = 0.85; ctx.fillText([whatsapp ? `WhatsApp ${whatsapp}` : '', dominio].filter(Boolean).join('  ·  '), W / 2, pieY + 108); ctx.globalAlpha = 1;
+    const porWa = cta === 'wa' && whatsapp;
+    ctx.font = F(900, porWa ? 44 : 38); ctx.fillText(porWa ? `PEDILO POR WHATSAPP` : 'TOCÁ EL LINK PARA COMPRAR', W / 2, pieY + 62);
+    ctx.font = F(porWa ? 800 : 600, porWa ? 34 : 29); ctx.globalAlpha = porWa ? 1 : 0.85; ctx.fillText(porWa ? [whatsapp, dominio].filter(Boolean).join('  ·  ') : [whatsapp ? `WhatsApp ${whatsapp}` : '', dominio].filter(Boolean).join('  ·  '), W / 2, pieY + 112); ctx.globalAlpha = 1;
     ctx.textAlign = 'left';
   } else {
     ctx.font = F(800, 29); ctx.textBaseline = 'middle';
@@ -4664,6 +4719,19 @@ function drawRedesImagen(canvas, o) {
     }
   }
   // Etiqueta de precio
+  if (dual) {
+    const big = story ? 104 : 74, lbl = story ? 30 : 22, padX = story ? 36 : 26;
+    ctx.font = F(900, big); const pw2 = Math.max(ctx.measureText(precioEft).width, 10) + padX * 2;
+    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,0.25)'; ctx.shadowBlur = 20; ctx.shadowOffsetY = 8;
+    ctx.fillStyle = E.tag; _roundRect(ctx, P, tagY, pw2, tagH, 24); ctx.fill(); ctx.restore();
+    ctx.fillStyle = E.tagTexto; ctx.font = F(900, lbl); ctx.globalAlpha = 0.82;
+    ctx.fillText(eftPct > 0 ? `EFECTIVO  ·  ${eftPct}% MENOS` : 'EFECTIVO', P + padX, tagY + (story ? 46 : 34)); ctx.globalAlpha = 1;
+    ctx.font = F(900, big); ctx.fillText(precioEft, P + padX, tagY + tagH - (story ? 30 : 22));
+    const ox = P + pw2 + (story ? 32 : 24);
+    ctx.fillStyle = E.sub; ctx.font = F(700, story ? 32 : 24); ctx.fillText('Transferencia', ox, tagY + tagH * 0.42);
+    ctx.fillStyle = E.texto; ctx.font = F(900, story ? 50 : 38); ctx.fillText(precioStr, ox, tagY + tagH * 0.42 + (story ? 56 : 42));
+    return;
+  }
   ctx.font = F(900, story ? 90 : 70); const pw = ctx.measureText(precioStr).width + (story ? 68 : 52);
   ctx.save(); ctx.shadowColor = 'rgba(0,0,0,0.25)'; ctx.shadowBlur = 20; ctx.shadowOffsetY = 8;
   ctx.fillStyle = E.tag; _roundRect(ctx, P, tagY, pw, tagH, 24); ctx.fill(); ctx.restore();
@@ -4676,7 +4744,7 @@ function drawRedesImagen(canvas, o) {
     if (ahorroStr) { ctx.fillStyle = estilo === 'oferta' ? '#b4121f' : '#22c55e'; ctx.font = F(800, story ? 31 : 25); ctx.fillText(`Ahorrás ${ahorroStr}`, ox, oy + (story ? 46 : 36)); }
   }
 }
-function ImagenRedesModal({ producto, precioStr, precioViejo, descuento = 0, ahorroStr = '', envioGratis, stockBajo = 0, storeName, dominio, whatsapp = '', logoUrl = '', imageUrl, url, onClose }) {
+function ImagenRedesModal({ producto, precioStr, precioViejo, descuento = 0, ahorroStr = '', envioGratis, stockBajo = 0, storeName, dominio, whatsapp = '', logoUrl = '', imageUrl, url, precioEft = '', eftPct = 0, soloRetiro = false, onClose }) {
   const { toast } = useContext(Ctx);
   const canvasRef = useRef(null);
   const [formato, setFormato] = useState('feed');
@@ -4689,7 +4757,13 @@ function ImagenRedesModal({ producto, precioStr, precioViejo, descuento = 0, aho
   const [tainted, setTainted] = useState(false);
   const [sinFondo, setSinFondo] = useState(true);
   const [logoFondo, setLogoFondo] = useState(true);
-  const imgSF = useMemo(() => _quitarFondo(imgEl), [imgEl]);
+  const [conEft, setConEft] = useState(!!precioEft);
+  const [cta, setCta] = useState(() => { try { return localStorage.getItem('gm_redes_cta') || (whatsapp ? 'wa' : 'link'); } catch { return whatsapp ? 'wa' : 'link'; } });
+  const [recorte, setRecorte] = useState(0); // % de abajo de la foto que se saca (reflejo)
+  useEffect(() => { try { localStorage.setItem('gm_redes_cta', cta); } catch {} }, [cta]);
+  const imgSF0 = useMemo(() => _quitarFondo(imgEl), [imgEl]);
+  const imgSF = useMemo(() => _recortarAbajo(imgSF0, recorte / 100), [imgSF0, recorte]);
+  const imgElR = useMemo(() => _recortarAbajo(imgEl, recorte / 100), [imgEl, recorte]);
   const logoSF = useMemo(() => _quitarFondo(logoEl, 48), [logoEl]);
   const logoMA = useMemo(() => _suave(logoSF || logoEl), [logoSF, logoEl]);
   useEffect(() => { try { localStorage.setItem('gm_redes_estilo', estilo); } catch {} }, [estilo]);
@@ -4705,13 +4779,14 @@ function ImagenRedesModal({ producto, precioStr, precioViejo, descuento = 0, aho
   useEffect(() => { setTainted(false); cargar(imageUrl, setImgEl, true); }, [imageUrl]);
   useEffect(() => { cargar(logoUrl, setLogoEl, false); }, [logoUrl]);
   const chips = [];
-  if (envioGratis) chips.push('ENVÍO GRATIS'); else if (conEnvio) chips.push('ENVÍOS A TODO EL PAÍS');
+  if (soloRetiro) chips.push('RETIRO EN EL LOCAL');
+  else if (envioGratis) chips.push('ENVÍO GRATIS'); else if (conEnvio) chips.push('ENVÍOS A TODO EL PAÍS');
   if (stockBajo > 0) chips.push(stockBajo === 1 ? '¡ÚLTIMA UNIDAD!' : `¡ÚLTIMAS ${stockBajo} UNIDADES!`);
   useEffect(() => {
-    const draw = () => { if (canvasRef.current) drawRedesImagen(canvasRef.current, { formato, estilo, imgEl, imgSF: sinFondo ? imgSF : null, logoEl, logoSF, logoMA, logoFondo, nombre: producto.nombre || producto.modelo || '', marca: producto.marca && !/^gen[eé]ric/i.test(producto.marca) ? producto.marca : '', precioStr, precioViejo, descuento, ahorroStr, chips, titular: titular.trim(), storeName, dominio, whatsapp: conWa ? whatsapp : '' }); };
+    const draw = () => { if (canvasRef.current) drawRedesImagen(canvasRef.current, { formato, estilo, imgEl: imgElR, imgSF: sinFondo ? imgSF : null, logoEl, logoSF, logoMA, logoFondo, nombre: producto.nombre || producto.modelo || '', marca: producto.marca && !/^gen[eé]ric/i.test(producto.marca) ? producto.marca : '', precioStr, precioViejo: conEft && precioEft ? '' : precioViejo, descuento: conEft && precioEft ? 0 : descuento, ahorroStr, chips, titular: titular.trim(), storeName, dominio, whatsapp: conWa ? whatsapp : '', precioEft: conEft ? precioEft : '', eftPct, cta }); };
     draw();
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(draw).catch(() => {});
-  }, [formato, estilo, imgEl, imgSF, logoEl, logoSF, logoMA, sinFondo, logoFondo, precioStr, envioGratis, titular, conEnvio, conWa]);
+  }, [formato, estilo, imgElR, imgSF, logoEl, logoSF, logoMA, sinFondo, logoFondo, precioStr, envioGratis, titular, conEnvio, conWa, conEft, cta, soloRetiro]);
   const nombreArchivo = `${(producto.nombre || 'producto').replace(/[^a-z0-9]+/gi, '-').slice(0, 40)}-${formato}.png`;
   const descargar = () => {
     try {
@@ -4724,7 +4799,8 @@ function ImagenRedesModal({ producto, precioStr, precioViejo, descuento = 0, aho
       const blob = await new Promise((res, rej) => { try { canvasRef.current.toBlob(b => b ? res(b) : rej(new Error('no blob')), 'image/png'); } catch (e) { rej(e); } });
       const file = new File([blob], nombreArchivo, { type: 'image/png' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], title: producto.nombre || 'Producto', text: `${producto.nombre || ''} — ${precioStr}${url ? '\n' + url : ''}`, url: url || undefined });
+        const precioTxt = conEft && precioEft ? `Efectivo ${precioEft} · Transferencia ${precioStr}` : precioStr;
+        await navigator.share({ files: [file], title: producto.nombre || 'Producto', text: `${producto.nombre || ''} — ${precioTxt}${soloRetiro ? ' · Retiro en el local' : ''}${url ? '\n' + url : ''}`, url: url || undefined });
       } else { descargar(); }
     } catch (e) { if (e && e.name === 'AbortError') return; descargar(); }
   };
@@ -4753,9 +4829,19 @@ function ImagenRedesModal({ producto, precioStr, precioViejo, descuento = 0, aho
             <div className="redes-checks">
               {imgSF && <label><input type="checkbox" checked={sinFondo} onChange={e => setSinFondo(e.target.checked)} /> Quitar fondo del producto</label>}
               {logoEl && <label><input type="checkbox" checked={logoFondo} onChange={e => setLogoFondo(e.target.checked)} /> Logo de fondo</label>}
-              {!envioGratis && <label><input type="checkbox" checked={conEnvio} onChange={e => setConEnvio(e.target.checked)} /> Envíos a todo el país</label>}
+              {precioEft && <label><input type="checkbox" checked={conEft} onChange={e => setConEft(e.target.checked)} /> Precio en efectivo y transferencia</label>}
+              {!envioGratis && !soloRetiro && <label><input type="checkbox" checked={conEnvio} onChange={e => setConEnvio(e.target.checked)} /> Envíos a todo el país</label>}
               {whatsapp && <label><input type="checkbox" checked={conWa} onChange={e => setConWa(e.target.checked)} /> Mostrar WhatsApp</label>}
             </div>
+            {formato === 'story' && <div className="redes-fila redes-cta"><span className="form-label">Abajo dice</span>
+              <div className="redes-seg" role="group" aria-label="Llamado">
+                <button className={cta === 'wa' ? 'on' : ''} disabled={!whatsapp} onClick={() => setCta('wa')}>Pedilo por WhatsApp</button>
+                <button className={cta === 'link' ? 'on' : ''} onClick={() => setCta('link')}>Tocá el link</button>
+              </div>
+            </div>}
+            {imgEl && <label className="redes-recorte"><span className="form-label">Recortar abajo de la foto {recorte > 0 ? `(${recorte}%)` : ''}</span>
+              <input type="range" min="0" max="40" step="2" value={recorte} onChange={e => setRecorte(Number(e.target.value))} aria-label="Recortar abajo de la foto" />
+              <small>Sirve para sacar el reflejo que traen algunas fotos del proveedor.</small></label>}
           </div>
           {url && <p className="redes-ayuda">Para historias de Instagram: subí la imagen y agregá el <b>sticker de link</b> con el enlace del producto (botón "Copiar link").</p>}
         </div>
@@ -5117,7 +5203,7 @@ function ProductDetailPage() {
             const tel = waIntl(design.whatsapp_numero);
             const local = tel.startsWith('549') ? tel.slice(3) : tel;
             const waTxt = !local ? '' : local.startsWith('11') && local.length === 10 ? `11 ${local.slice(2, 6)}-${local.slice(6)}` : local;
-            return <ImagenRedesModal producto={p} precioStr={fmtMon(precioFinal, monedaFinal)} precioViejo={precioViejoStr} descuento={desc} ahorroStr={desc >= 5 && monedaFinal === 'ARS' ? fmtARS(viejoNum - precioFinal) : ''} envioGratis={envioGratisProd} stockBajo={!tieneVariantes && !p.permitir_sin_stock && st > 0 && st <= 3 ? st : 0} storeName={design.nombre_tienda || ''} dominio={typeof window !== 'undefined' ? window.location.host.replace(/^www\./, '') : ''} whatsapp={waTxt} logoUrl={design.logo_url || ''} imageUrl={mainImg || allImages[0] || p.imagen} url={shareUrl} onClose={() => setShowRedes(false)} />;
+            return <ImagenRedesModal producto={p} precioStr={fmtMon(precioFinal, monedaFinal)} precioViejo={precioViejoStr} descuento={desc} ahorroStr={desc >= 5 && monedaFinal === 'ARS' ? fmtARS(viejoNum - precioFinal) : ''} envioGratis={envioGratisProd} stockBajo={!tieneVariantes && !p.permitir_sin_stock && st > 0 && st <= 3 ? st : 0} storeName={design.nombre_tienda || ''} dominio={typeof window !== 'undefined' ? window.location.host.replace(/^www\./, '') : ''} whatsapp={waTxt} logoUrl={design.logo_url || ''} imageUrl={mainImg || allImages[0] || p.imagen} url={shareUrl} precioEft={eftPdp > 0 && monedaFinal === 'ARS' ? fmtARS(eftPdp) : ''} eftPct={eftPdp > 0 && precioFinal > 0 ? Math.round((1 - eftPdp / precioFinal) * 100) : 0} soloRetiro={!!retiroDe(p)} onClose={() => setShowRedes(false)} />;
           })()}
 
           {p.sku && !p.sku.startsWith('RXZ-') && <p className="pdp-sku">SKU: {p.sku}</p>}
@@ -5695,6 +5781,85 @@ const faltaTxt = (d) => { const m = Math.round((new Date(d).getTime() - Date.now
 // ═══════════════════════════════════════════════════════════
 // BOTÓN DE ARREPENTIMIENTO (Ley 24.240 art. 34 / Res. 424/2020)
 // ═══════════════════════════════════════════════════════════
+// ── Reserva desde el link del WhatsApp del local: 2 pasos (elegir y cómo pagás → confirmar) ──
+function ReservaRapidaPage() {
+  const { design, nav } = useContext(Ctx);
+  // El link trae ?t=…; se lee una sola vez porque la navegación de la tienda limpia la dirección
+  const [tok] = useState(() => { try { return new URLSearchParams(window.location.search).get('t') || ''; } catch { return ''; } });
+  const [d, setD] = useState(null);
+  const [err, setErr] = useState('');
+  const [sel, setSel] = useState(null);
+  const [pago, setPago] = useState('efectivo');
+  const [cant, setCant] = useState(1);
+  const [paso, setPaso] = useState(1);
+  const [nombre, setNombre] = useState('');
+  const [enviando, setEnviando] = useState(false);
+  const [listo, setListo] = useState(null);
+  useEffect(() => {
+    if (!tok) { setErr('Falta el link de la reserva. Escribinos por WhatsApp y te mandamos uno.'); return; }
+    api.getReservaRapida(tok).then(r => { setD(r); setNombre(r.nombre || ''); const p = (r.productos || []).find(x => x.disponible > 0); if (p) setSel(p.id); }).catch(e => setErr(e.message));
+  }, [tok]);
+  const p = d && (d.productos || []).find(x => x.id === sel);
+  const precio = p ? (pago === 'efectivo' && p.precio_efectivo ? p.precio_efectivo : p.precio_transferencia) : 0;
+  const confirmar = async () => {
+    setEnviando(true); setErr('');
+    try { const r = await api.reservarRapida({ t: tok, items: [{ id: sel, cantidad: cant }], pago, nombre }); setListo(r); }
+    catch (e) { setErr(e.message); }
+    setEnviando(false);
+  };
+  const tienda = design.nombre_tienda || 'la tienda';
+  if (listo) return (
+    <div className="rr">
+      <div className="rr-ok"><CheckCircle size={40} /></div>
+      <h1>¡Listo{nombre ? `, ${nombre.split(' ')[0]}` : ''}!</h1>
+      {(listo.pedidos || []).map(x => <p key={x.id} className="rr-res"><b>Reserva {x.numero}</b> · {fmtARS(x.total)} pagando con {String(listo.metodo || '').toLowerCase()}{x.vence_txt ? <><br />Retirala {x.vence_txt}</> : null}</p>)}
+      {d?.direccion && <p className="rr-dir"><MapPin size={15} /> {d.direccion}</p>}
+      <p className="rr-nota">Te mandamos la confirmación por WhatsApp, con un botón por si necesitás cancelarla.</p>
+      <button className="btn btn-outline" onClick={() => nav('landing')}>Ver la tienda</button>
+    </div>
+  );
+  return (
+    <div className="rr">
+      <p className="rr-tienda">{tienda}</p>
+      {err && <p className="rr-err"><AlertCircle size={15} /> {err}</p>}
+      {!d && !err && <p className="rr-cargando">Cargando…</p>}
+      {d && paso === 1 && <>
+        <p className="rr-paso">Paso 1 de 2</p>
+        <h1>Elegí y cómo pagás</h1>
+        {(d.productos || []).length === 0 && <p className="rr-nota">Ya no quedan unidades de lo que te ofrecimos. Escribinos por WhatsApp y te ayudamos.</p>}
+        {(d.productos || []).map(x => (
+          <div key={x.id} className={`rr-op${sel === x.id ? ' sel' : ''}${x.disponible > 0 ? '' : ' off'}`}>
+            <button type="button" className="rr-op-cab" disabled={!(x.disponible > 0)} onClick={() => { setSel(x.id); setCant(1); }}>
+              {x.imagen ? <img src={imgOpt(x.imagen, 120)} alt="" /> : <span className="rr-op-ph"><Smartphone size={20} /></span>}
+              <span><b>{x.nombre}</b><small>{x.disponible > 0 ? 'Disponible · se retira en el local' : 'Ya no hay'}</small></span>
+            </button>
+            {sel === x.id && x.disponible > 0 && <div className="rr-pagos">
+              {x.precio_efectivo && <button type="button" className={pago === 'efectivo' ? 'sel' : ''} onClick={() => setPago('efectivo')}>Efectivo<b>{fmtARS(x.precio_efectivo)}</b></button>}
+              <button type="button" className={pago === 'transferencia' || !x.precio_efectivo ? 'sel' : ''} onClick={() => setPago('transferencia')}>{x.precio_efectivo ? 'Transferencia' : 'Precio'}<b>{fmtARS(x.precio_transferencia)}</b></button>
+            </div>}
+            {sel === x.id && x.disponible > 1 && <div className="rr-cant"><span>Cantidad</span>{[1, 2].map(n => <button type="button" key={n} className={cant === n ? 'sel' : ''} onClick={() => setCant(n)}>{n}</button>)}</div>}
+          </div>
+        ))}
+        <button className="btn btn-primary rr-sig" disabled={!p || !(p.disponible > 0)} onClick={() => setPaso(2)}>Continuar</button>
+      </>}
+      {d && paso === 2 && p && <>
+        <p className="rr-paso">Paso 2 de 2</p>
+        <h1>Revisá tu reserva</h1>
+        <div className="rr-rev">
+          <div><span>Repuesto</span><b>{cant > 1 ? `${cant} x ` : ''}{p.nombre}</b></div>
+          <div><span>Pagás</span><b>{fmtARS(precio * cant)} {pago === 'efectivo' && p.precio_efectivo ? 'en efectivo' : 'por transferencia'}</b></div>
+          {d.reserva_horas > 0 && <div><span>Te lo guardamos</span><b>{d.reserva_horas} {d.reserva_horas === 1 ? 'hora' : 'horas'} de atención</b></div>}
+          {d.direccion && <div><span>Dónde</span><b>{d.direccion}</b></div>}
+          {d.horario && <div><span>Horario</span><b>{d.horario}</b></div>}
+        </div>
+        <label className="rr-nom"><span>A nombre de</span><input value={nombre} onChange={e => setNombre(e.target.value)} placeholder="Tu nombre" maxLength={80} /></label>
+        <p className="rr-nota">Se paga al retirar. Si no lo retirás a tiempo, la reserva se cancela sola.</p>
+        <button className="btn btn-primary rr-sig" disabled={enviando || !nombre.trim()} onClick={confirmar}>{enviando ? 'Reservando…' : 'Confirmar reserva'}</button>
+        <button className="btn btn-outline rr-sig" disabled={enviando} onClick={() => setPaso(1)}>Volver</button>
+      </>}
+    </div>
+  );
+}
 function ArrepentimientoPage() {
   const { user, nav, design, config, toast } = useContext(Ctx);
   const tienda = design.nombre_tienda || config.nombre_negocio || 'la tienda';
